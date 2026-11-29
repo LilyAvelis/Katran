@@ -14,6 +14,43 @@ pub struct Receipt {
     pub text_written: bool,
     pub warnings: Vec<String>,
 }
+#[cfg(any(windows, test))]
+struct Proof {
+    sequence: u32,
+    owner_token: String,
+    text_len: usize,
+    text_digest: [u8; 32],
+    html_len: usize,
+    html_digest: [u8; 32],
+}
+#[cfg(any(windows, test))]
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+#[cfg(any(windows, test))]
+fn proof_matches(
+    proof: &Proof,
+    expected: u32,
+    before: u32,
+    after: u32,
+    token: &str,
+    text: &[u8],
+    html: &[u8],
+) -> bool {
+    expected != 0
+        && proof.sequence == expected
+        && before != 0
+        && before == after
+        && token == proof.owner_token
+        && text.len() == proof.text_len
+        && digest(text) == proof.text_digest
+        && html.len() == proof.html_len
+        && digest(html) == proof.html_digest
+}
+#[cfg(windows)]
+static LATEST_PROOF: std::sync::Mutex<Option<Proof>> = std::sync::Mutex::new(None);
+
 pub trait Sink: Send {
     fn write(&self, tsv: &str, cf_html: &[u8]) -> Result<Receipt>;
 }
@@ -378,6 +415,10 @@ mod windows_native {
                 html_format,
             };
             let window = Window::new()?;
+            // Use the same lock ordering as verification: receipt, then clipboard.
+            let mut latest = LATEST_PROOF
+                .lock()
+                .map_err(|_| error("Receipt unavailable"))?;
             let start = Instant::now();
             loop {
                 if unsafe { OpenClipboard(Some(window.hwnd)) }.is_ok() {
@@ -390,16 +431,145 @@ mod windows_native {
             }
             let mut guard = Open(true);
             unsafe { EmptyClipboard() }.map_err(error)?;
+            *latest = None;
             let mut receipt = publish(&mut formats);
-            if let Err(error) = guard.close() {
-                receipt
-                    .warnings
-                    .push(format!("Clipboard close failed: {error}"));
+            let closed = match guard.close() {
+                Ok(()) => true,
+                Err(error) => {
+                    receipt
+                        .warnings
+                        .push(format!("Clipboard close failed: {error}"));
+                    false
+                }
+            };
+            drop(guard);
+            drop(window);
+            if closed
+                && receipt.sequence != 0
+                && receipt.html_written
+                && receipt.text_written
+                && let Some(token) = receipt.owner_token.as_ref()
+            {
+                *latest = Some(Proof {
+                    sequence: receipt.sequence,
+                    owner_token: token.clone(),
+                    text_len: text.len(),
+                    text_digest: digest(&text),
+                    html_len: html.len(),
+                    html_digest: digest(&html),
+                });
             }
             Ok(receipt)
         }
     }
 }
+/// Verify the last complete table publication after its native owner is gone.
+/// Failure always blocks the automatic paste.
+#[cfg(windows)]
+pub(crate) fn verified_paste_sequence(expected: u32) -> Option<u32> {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, SetLastError},
+        System::{
+            DataExchange::{
+                CloseClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
+                GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
+            },
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+    };
+    let latest = LATEST_PROOF.lock().ok()?;
+    let proof = latest.as_ref()?;
+    if expected == 0 || expected != proof.sequence {
+        return None;
+    }
+    crate::copy_out::acquire_verification_clipboard(|| unsafe {
+        OpenClipboard(std::ptr::null_mut()) != 0
+    })
+    .ok()?;
+    struct Open(bool);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CloseClipboard();
+                }
+            }
+        }
+    }
+    let mut open = Open(true);
+    let before = unsafe { GetClipboardSequenceNumber() };
+    unsafe { SetLastError(0) };
+    if before == 0 || !unsafe { GetClipboardOwner() }.is_null() || unsafe { GetLastError() } != 0 {
+        return None;
+    }
+    let name: Vec<u16> = OWNER_FORMAT.encode_utf16().chain(Some(0)).collect();
+    let marker = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    let html_name: Vec<u16> = "HTML Format".encode_utf16().chain(Some(0)).collect();
+    let html_format = unsafe { RegisterClipboardFormatW(html_name.as_ptr()) };
+    if marker == 0 || html_format == 0 {
+        return None;
+    }
+    let mut found_marker = false;
+    let mut found_text = false;
+    let mut found_html = false;
+    let mut format = 0;
+    loop {
+        unsafe {
+            SetLastError(0);
+        }
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            if unsafe { GetLastError() } != 0 {
+                return None;
+            }
+            break;
+        }
+        if format == marker {
+            found_marker = true;
+        } else if format == html_format {
+            found_html = true;
+        } else if format == 13 {
+            found_text = true;
+        } else if !matches!(format, 1 | 7 | 16) {
+            return None;
+        }
+    }
+    if !found_marker || !found_text || !found_html {
+        return None;
+    }
+    let token = read_owner_token_locked().ok()??;
+    // Read precisely the expected allocation contents including terminators;
+    // global allocations may have extra padding, which is not clipboard data.
+    fn read(format: u32, len: usize) -> Option<Vec<u8>> {
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            return None;
+        }
+        let size = unsafe { GlobalSize(handle) };
+        if size < len || size > len.saturating_add(16) {
+            return None;
+        }
+        let ptr = unsafe { GlobalLock(handle) };
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec();
+        unsafe { SetLastError(0) };
+        (unsafe { GlobalUnlock(handle) } != 0 || unsafe { GetLastError() } == 0).then_some(bytes)
+    }
+    // Permit allocator padding but bound every read.
+    let text = read(13, proof.text_len)?;
+    let html = read(html_format, proof.html_len)?;
+    let after = unsafe { GetClipboardSequenceNumber() };
+    if !proof_matches(proof, expected, before, after, &token, &text, &html)
+        || unsafe { CloseClipboard() } == 0
+    {
+        return None;
+    }
+    open.0 = false;
+    (unsafe { GetClipboardSequenceNumber() } == after).then_some(after)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +607,27 @@ mod tests {
         fn sequence(&self) -> u32 {
             42
         }
+    }
+    #[test]
+    fn proof_requires_exact_owner_both_payloads_and_stable_sequence() {
+        let text = b"t\0\0\0";
+        let html = b"html\0";
+        let proof = Proof {
+            sequence: 42,
+            owner_token: "owner".into(),
+            text_len: text.len(),
+            text_digest: digest(text),
+            html_len: html.len(),
+            html_digest: digest(html),
+        };
+        assert!(proof_matches(&proof, 42, 45, 45, "owner", text, html));
+        assert!(!proof_matches(&proof, 41, 45, 45, "owner", text, html));
+        assert!(!proof_matches(&proof, 42, 45, 46, "owner", text, html));
+        assert!(!proof_matches(&proof, 42, 45, 45, "other", text, html));
+        assert!(!proof_matches(
+            &proof, 42, 45, 45, "owner", b"x\0\0\0", html
+        ));
+        assert!(!proof_matches(&proof, 42, 45, 45, "owner", text, b"evil\0"));
     }
     #[test]
     fn encodes_both_formats_and_rejects_nul_invalid_and_excess() {

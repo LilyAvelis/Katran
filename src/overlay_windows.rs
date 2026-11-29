@@ -218,6 +218,7 @@ mod native {
                 Some(current)
             } else {
                 crate::text_fragments::verified_text_paste_sequence(expected_sequence)
+                    .or_else(|| crate::table_clipboard::verified_paste_sequence(expected_sequence))
             };
             if verified.is_none() || crate::capture::sequence_number() != verified.unwrap() {
                 return Err(fail(

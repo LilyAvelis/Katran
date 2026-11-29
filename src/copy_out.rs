@@ -30,6 +30,25 @@ fn file_drop(paths: &[PathBuf]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(windows)]
+pub(crate) fn acquire_verification_clipboard(
+    mut try_open: impl FnMut() -> bool,
+) -> Result<(), &'static str> {
+    use std::time::{Duration, Instant};
+    // A listener may briefly open Clipboard when publication closes.
+    // The exact-data proof still runs once and rejects a replacement.
+    let deadline = Instant::now() + Duration::from_millis(12);
+    loop {
+        if try_open() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("busy");
+        }
+        std::thread::yield_now();
+    }
+}
+
 fn image_dib(path: &Path) -> Result<Vec<u8>, String> {
     let mut decoder = image::ImageReader::open(path)
         .map_err(|e| e.to_string())?
@@ -1026,9 +1045,7 @@ mod native_publication {
         {
             return Err("payload_changed");
         }
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
-            return Err("busy");
-        }
+        acquire_verification_clipboard(|| unsafe { OpenClipboard(std::ptr::null_mut()) != 0 })?;
         struct Open(bool);
         impl Drop for Open {
             fn drop(&mut self) {
@@ -1152,6 +1169,7 @@ mod native_publication {
             sequence_closed: closed,
         })
     }
+
     pub(super) struct Backend<'a> {
         // Fields drop in declaration order: CloseClipboard before DestroyWindow.
         _clipboard: clipboard_win::Clipboard,
@@ -1332,6 +1350,19 @@ impl ClipboardSink for NativeClipboard {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(windows)]
+    #[test]
+    fn settlement_retries_a_transient_open_without_republishing() {
+        let mut attempts = 0;
+        let result = acquire_verification_clipboard(|| {
+            attempts += 1;
+            attempts == 2
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, 2);
+        assert_eq!(acquire_verification_clipboard(|| false), Err("busy"));
+    }
 
     struct FakePublication {
         events: Arc<Mutex<Vec<&'static str>>>,
