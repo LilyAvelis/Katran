@@ -299,6 +299,9 @@ pub enum Command {
     FavoriteFolders {
         query: String,
     },
+    ListFolderShortcuts,
+    SetFolderShortcut { key: String, path: PathBuf },
+    RemoveFolderShortcut { key: String },
     ToggleFavoriteFolder,
     ToggleFavoriteFolderPath {
         path: PathBuf,

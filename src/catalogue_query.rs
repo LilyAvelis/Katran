@@ -113,8 +113,18 @@ fn query_sorted_slice_inner(
     } else {
         String::new()
     };
+    let dated_arrival = sort.mode == SortMode::Arrival && has_clipboard_arrival(tab);
+    let arrival_generation: i64 = if dated_arrival {
+        db.query_row(
+            "SELECT generation FROM clipboard_arrival_state WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?
+    } else {
+        0
+    };
     let generation = format!(
-        "{sources}:{images_enabled}:{text_enabled}:{links_enabled}:{tables_enabled}:{pinned}:{tag:?}:{tag_slot:?}:{view_generation}:{pinned_generation}:{tag_generation}"
+        "{sources}:{images_enabled}:{text_enabled}:{links_enabled}:{tables_enabled}:{pinned}:{tag:?}:{tag_slot:?}:{view_generation}:{pinned_generation}:{tag_generation}:{arrival_generation}"
     );
     let after = cursor
         .map(|value| {
@@ -155,9 +165,7 @@ fn query_sorted_slice_inner(
         _ => "",
     };
     if sort.mode == SortMode::Arrival {
-        // Preserve the indexed UNION merge path for the default large-history
-        // view. No outer computed-key sort/materialization is needed for IDs.
-        let mut sql = slice_projection(
+        let sql = slice_projection(
             pinned,
             tag,
             tag_slot,
@@ -170,34 +178,34 @@ fn query_sorted_slice_inner(
                 tables_enabled,
             ),
         );
-        if sort.reverse {
-            sql = sql
-                .replace("e.id <= ?4", "e.id >= ?4")
-                .replace("p.event_id <= ?4", "p.event_id >= ?4")
-                .replace("ORDER BY id DESC", "ORDER BY id ASC");
-        }
-        let bound = after
-            .as_ref()
-            .map_or(if sort.reverse { 0 } else { i64::MAX }, |c| {
-                if sort.reverse {
-                    c.id.saturating_add(1)
-                } else {
-                    c.id - 1
-                }
-            });
+        let sql = arrival_sql(sql, sort.reverse, dated_arrival);
+        let extreme = if sort.reverse { i64::MIN } else { i64::MAX };
+        let bound = after.as_ref().map_or(extreme, |cursor| {
+            if dated_arrival {
+                cursor.id
+            } else if sort.reverse {
+                cursor.id.saturating_add(1)
+            } else {
+                cursor.id - 1
+            }
+        });
+        let timestamp = match after.as_ref().map(|cursor| &cursor.key) {
+            Some(CursorKey::Integer(time)) => *time,
+            None => extreme,
+            _ => return Err(ApiError::new("invalid_cursor", "Invalid arrival cursor")),
+        };
         let mut statement = db.prepare_cached(&sql)?;
+        let images = tab == ShelfTab::Images;
+        let page_size = limit + 1;
+        let mut bindings: Vec<&dyn rusqlite::ToSql> =
+            vec![&ordinary, &images, &source, &bound, &needle, &page_size];
+        if dated_arrival {
+            bindings.push(&timestamp);
+        }
         let mut events = statement
-            .query_map(
-                params![
-                    ordinary,
-                    tab == ShelfTab::Images,
-                    source,
-                    bound,
-                    needle,
-                    limit + 1
-                ],
-                |r| storage::event_row_with_availability(r, r.get(10)?),
-            )?
+            .query_map(bindings.as_slice(), |r| {
+                storage::event_row_with_availability(r, r.get(10)?)
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let more = events.len() > limit as usize;
         events.truncate(limit as usize);
@@ -212,7 +220,11 @@ fn query_sorted_slice_inner(
                         sort,
                         generation,
                         missing: false,
-                        key: CursorKey::Integer(event.id),
+                        key: CursorKey::Integer(if dated_arrival {
+                            event.detected_at_ms
+                        } else {
+                            event.id
+                        }),
                         name: crate::sorting::name_key(&event.name),
                         id: event.id,
                     })
@@ -388,6 +400,44 @@ fn query_sorted_slice_inner(
     Ok((events, next))
 }
 
+fn has_clipboard_arrival(tab: ShelfTab) -> bool {
+    matches!(
+        tab,
+        ShelfTab::Images
+            | ShelfTab::Text
+            | ShelfTab::Links
+            | ShelfTab::Tables
+            | ShelfTab::Pods
+            | ShelfTab::Files
+    )
+}
+
+fn arrival_sql(sql: String, reverse: bool, dated: bool) -> String {
+    if dated {
+        let (relation, direction) = if reverse { (">", "ASC") } else { ("<", "DESC") };
+        // Live originals keep their existing indexed projection. The managed
+        // branch pages directly by time and ID using the arrival index.
+        let sql = match sql.split_once("UNION ALL") {
+            Some((managed, _)) => format!("{managed} ORDER BY id DESC LIMIT ?6"),
+            None => sql,
+        };
+        sql.replace(
+            "e.id <= ?4",
+            &format!("(e.detected_at_ms,e.id) {relation} (?7,?4)"),
+        )
+        .replace(
+            "ORDER BY id DESC",
+            &format!("ORDER BY detected_at_ms {direction},id {direction}"),
+        )
+    } else if reverse {
+        sql.replace("e.id <= ?4", "e.id >= ?4")
+            .replace("p.event_id <= ?4", "p.event_id >= ?4")
+            .replace("ORDER BY id DESC", "ORDER BY id ASC")
+    } else {
+        sql
+    }
+}
+
 /// Bind a Tags cursor to both the active definitions/reorder revision and the
 /// complete assignment map. This detects updates made by another Service
 /// sharing the profile database, even when this Service's view generation is
@@ -456,26 +506,39 @@ pub(crate) fn query_features(
         ShelfTab::Downloads => "downloads",
         _ => "",
     };
-    let sql = projection_sql(
-        tab,
-        images_enabled,
-        text_enabled,
-        links_enabled,
-        tables_enabled,
+    let dated = has_clipboard_arrival(tab);
+    let sql = arrival_sql(
+        projection_sql(
+            tab,
+            images_enabled,
+            text_enabled,
+            links_enabled,
+            tables_enabled,
+        ),
+        false,
+        dated,
     );
+    let bound = after.map_or(i64::MAX, |id| if dated { id } else { id - 1 });
+    let images = tab == ShelfTab::Images;
+    let mut bindings: Vec<&dyn rusqlite::ToSql> =
+        vec![&ordinary, &images, &source, &bound, &needle, &limit];
+    let timestamp;
+    if dated {
+        timestamp = match after {
+            Some(id) => db.query_row(
+                "SELECT detected_at_ms FROM events WHERE id=?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            None => i64::MAX,
+        };
+        bindings.push(&timestamp);
+    }
     let mut statement = db.prepare_cached(&sql)?;
     Ok(statement
-        .query_map(
-            params![
-                ordinary,
-                tab == ShelfTab::Images,
-                source,
-                after.map_or(i64::MAX, |id| id - 1),
-                needle,
-                limit
-            ],
-            |row| storage::event_row_with_availability(row, row.get(10)?),
-        )?
+        .query_map(bindings.as_slice(), |row| {
+            storage::event_row_with_availability(row, row.get(10)?)
+        })?
         .collect::<std::result::Result<Vec<_>, _>>()?)
 }
 

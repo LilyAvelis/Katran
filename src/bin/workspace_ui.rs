@@ -42,6 +42,47 @@ fn take_neural_toggle(input: &mut egui::InputState) -> bool {
     toggles % 2 == 1
 }
 
+/// Consume a physical Latin letter and its paired text event, including on non-Latin layouts.
+fn take_physical_letter(ctx: &egui::Context, expected: Option<char>) -> Option<char> {
+    ctx.input_mut(|input| {
+        let mut result = None;
+        let mut paired = false;
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } if modifiers.is_none() && result.is_none() => {
+                let name = physical_key.unwrap_or(*key).name();
+                if name.len() == 1
+                    && name.as_bytes()[0].is_ascii_uppercase()
+                    && expected.is_none_or(|c| name.starts_with(c))
+                {
+                    result = name.chars().next();
+                    paired = true;
+                    false
+                } else {
+                    paired = false;
+                    true
+                }
+            }
+            egui::Event::Text(_) if paired => {
+                paired = false;
+                false
+            }
+            egui::Event::Key { .. } => {
+                paired = false;
+                true
+            }
+            _ => true,
+        });
+        result
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Mode {
     #[default]
@@ -49,6 +90,7 @@ enum Mode {
     History,
     Favorites,
     Standard,
+    Bindings,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -60,6 +102,8 @@ pub(super) struct State {
     query: String,
     items: Vec<PathBuf>,
     standard_details: Vec<(String, Option<String>)>,
+    binding_keys: Vec<String>,
+    assignment_target: Option<PathBuf>,
     incomplete: bool,
     neural: bool,
     indexed_count: Option<u64>,
@@ -94,6 +138,8 @@ impl Shelf {
         self.workspace_cancel();
         self.workspace.items.clear();
         self.workspace.standard_details.clear();
+        self.workspace.binding_keys.clear();
+        self.workspace.assignment_target = None;
         self.workspace.incomplete = false;
         self.workspace.indexed_count = None;
         self.workspace.submitted_query = None;
@@ -108,6 +154,18 @@ impl Shelf {
                 let debounce = Duration::from_millis(120);
                 self.workspace.due = Some(Instant::now() + debounce);
                 ctx.request_repaint_after(debounce);
+            }
+        } else if self.workspace.mode == Mode::Bindings {
+            let result = self.call(Command::ListFolderShortcuts);
+            if result.is_null() {
+                self.workspace.error = Some(self.message.clone());
+            } else if let Some(items) = result["items"].as_array() {
+                for item in items {
+                    if let (Some(key), Some(path)) = (item["key"].as_str(), item["path"].as_str()) {
+                        self.workspace.binding_keys.push(key.to_owned());
+                        self.workspace.items.push(PathBuf::from(path));
+                    }
+                }
             }
         } else if self.workspace.mode == Mode::Standard {
             let result = self.call(Command::ListKnownFolders);
@@ -202,7 +260,10 @@ impl Shelf {
         self.workspace.notion_source = false;
         self.workspace.mode = mode;
         self.workspace.query.clear();
-        self.workspace.focus = true;
+        self.workspace.focus = matches!(mode, Mode::Search | Mode::History);
+        if !self.workspace.focus {
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("workspace-query")));
+        }
         self.workspace_reload(ctx);
     }
     fn workspace_action(&mut self, id: String, ctx: &egui::Context) {
@@ -238,6 +299,7 @@ impl Shelf {
     }
     pub(super) fn workspace_close(&mut self) {
         self.workspace_cancel();
+        self.workspace.assignment_target = None;
         self.workspace.open = false;
     }
     pub(super) fn workspace_close_notion(&mut self) {
@@ -437,6 +499,102 @@ impl Shelf {
             self.copy_notion_database_links();
             return;
         }
+        // G is a shelf command only when no editor or other modal owns input.
+        if !self.workspace.open
+            && !self.modal_owns_input()
+            && self.state["settings_open"] != true
+            && self.state["preview"].is_null()
+            && !ctx.egui_wants_keyboard_input()
+            && !super::search_or_text_edit_focused(ctx)
+            && take_physical_letter(ctx, Some('G')) == Some('G')
+        {
+            self.workspace.open = true;
+            self.workspace.opened_frame = ctx.cumulative_frame_nr();
+            self.workspace_mode(Mode::Bindings, ctx);
+            return;
+        }
+        if self.workspace.open && self.workspace.mode == Mode::Bindings {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+                if let Some(key) = self
+                    .workspace
+                    .binding_keys
+                    .get(self.workspace.selected)
+                    .cloned()
+                {
+                    if !self.call(Command::RemoveFolderShortcut { key }).is_null() {
+                        self.workspace_reload(ctx);
+                    } else {
+                        self.workspace.error = Some(self.message.clone());
+                    }
+                }
+                return;
+            }
+            if ctx.cumulative_frame_nr() > self.workspace.opened_frame {
+                if let Some(letter) = take_physical_letter(ctx, None) {
+                    if let Some(index) = self
+                        .workspace
+                        .binding_keys
+                        .iter()
+                        .position(|key| key == &letter.to_string())
+                    {
+                        let path = self.workspace.items[index].clone();
+                        if !self.open_working_folder(path) {
+                            self.workspace.error = Some(self.message.clone());
+                        }
+                    } else {
+                        self.workspace.error = Some(
+                            tr(
+                                "Для этой буквы папка не назначена",
+                                "No folder is assigned to this letter",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+            }
+        } else if self.workspace.open {
+            if self.workspace.assignment_target.is_some() {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    self.workspace.assignment_target = None;
+                } else if let Some(letter) = take_physical_letter(ctx, None)
+                    && let Some(path) = self.workspace.assignment_target.take()
+                {
+                    if self
+                        .call(Command::SetFolderShortcut {
+                            key: letter.to_string(),
+                            path,
+                        })
+                        .is_null()
+                    {
+                        self.workspace.error = Some(self.message.clone());
+                    } else {
+                        self.favorite_notice = Some((
+                            format!("G → {letter} · {}", tr("назначено", "assigned")),
+                            Instant::now(),
+                        ));
+                    }
+                }
+                return;
+            }
+            if !self.actions
+                && !self.open_apps.open
+                && !self.save
+                && self.shortcut_editor.is_none()
+                && self.pending_delete.is_empty()
+                && self.state["settings_open"] != true
+                && let Some(path) = self.workspace.items.get(self.workspace.selected)
+                && !path.as_os_str().is_empty()
+                && (ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G))
+                    || (!super::search_or_text_edit_focused(ctx)
+                        && take_physical_letter(ctx, Some('G')).is_some()))
+            {
+                self.workspace.error = None;
+                self.workspace.assignment_target = Some(path.clone());
+                ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("workspace-query")));
+                return;
+            }
+        }
         if self.workspace.open {
             if !self.actions
                 && !self.open_apps.open
@@ -616,22 +774,27 @@ impl Shelf {
             return;
         }
         let state = &mut self.workspace;
+        let assigning = state.assignment_target.is_some();
         let count = state.items.len();
         let previous = state.selected;
         let armed = ctx.cumulative_frame_nr() > state.opened_frame;
         let mut next_page = false;
+        let mut navigation_pressed = false;
         let enter = ctx.input_mut(|i| {
-            if count > 0 && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+            if !assigning && count > 0 && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+            {
+                navigation_pressed = true;
                 if state.neural && state.mode == Mode::Search && state.selected + 1 == count {
                     next_page = !state.loading && state.next_offset.is_some();
                 } else {
                     state.selected = (state.selected + 1) % count;
                 }
             }
-            if count > 0 && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+            if !assigning && count > 0 && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                navigation_pressed = true;
                 state.selected = (state.selected + count - 1) % count;
             }
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) && armed
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) && armed && !assigning
         });
         let submit = enter
             && state.neural
@@ -641,6 +804,9 @@ impl Shelf {
                 || state.items.is_empty()
                 || state.error.is_some());
         state.scroll |= previous != state.selected;
+        if navigation_pressed {
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("workspace-query")));
+        }
         let mut chosen = if enter && !submit && !state.loading {
             state
                 .items
@@ -676,6 +842,7 @@ impl Shelf {
                             Mode::History => tr("История папок", "Folder history"),
                             Mode::Favorites => tr("Избранные папки", "Favorite folders"),
                             Mode::Standard => tr("Стандартные папки", "Standard folders"),
+                            Mode::Bindings => tr("Переходы в папки · G", "Folder jumps · G"),
                         })
                         .strong()
                         .size(15.0),
@@ -692,6 +859,7 @@ impl Shelf {
                         (Mode::Favorites, tr("Избранное", "Favorites")),
                         (Mode::History, tr("История", "History")),
                         (Mode::Standard, tr("Стандартные папки", "Standard folders")),
+                        (Mode::Bindings, tr("Переходы G", "G jumps")),
                     ] {
                         if ui.selectable_label(state.mode == mode, label).clicked() {
                             mode_change = Some(mode);
@@ -743,6 +911,19 @@ impl Shelf {
                                         .map(|name| name.to_string_lossy().into_owned())
                                         .unwrap_or_else(|| text.clone())
                                 });
+                            let name = if state.mode == Mode::Bindings {
+                                format!(
+                                    "{}  ·  {}",
+                                    state
+                                        .binding_keys
+                                        .get(index)
+                                        .map(String::as_str)
+                                        .unwrap_or("?"),
+                                    name
+                                )
+                            } else {
+                                name
+                            };
                             let detail_text = detail
                                 .and_then(|(_, error)| error.as_deref())
                                 .unwrap_or(&text);
@@ -793,7 +974,10 @@ impl Shelf {
                                 response.scroll_to_me(None);
                                 state.scroll = false;
                             }
-                            if response.clicked() && !state.loading && !path.as_os_str().is_empty()
+                            if response.clicked()
+                                && !assigning
+                                && !state.loading
+                                && !path.as_os_str().is_empty()
                             {
                                 chosen = Some(path.clone());
                             }
@@ -808,6 +992,11 @@ impl Shelf {
                             } else {
                                 tr("Поиск папок…", "Searching folders…")
                             });
+                        } else if assigning {
+                            ui.label(tr(
+                                "Нажмите букву A–Z для выбранной папки · Esc отмена",
+                                "Press A–Z for the selected folder · Esc cancels",
+                            ));
                         } else if let Some(error) = &state.error {
                             ui.colored_label(Color32::LIGHT_RED, error);
                         } else if state.items.is_empty() {
@@ -840,19 +1029,25 @@ impl Shelf {
                 };
                 let field = frame
                     .show(ui, |ui| {
-                        ui.add(super::ui_foundation::text_field(
-                            egui::TextEdit::singleline(&mut query)
-                                .id(egui::Id::new("workspace-query"))
-                                .hint_text(if neural {
-                                    tr(
-                                        "Опишите, какую папку ищете…",
-                                        "Describe the folder you need…",
-                                    )
-                                } else {
-                                    tr("Имя или полный путь папки…", "Folder name or full path…")
-                                })
-                                .desired_width(f32::INFINITY),
-                        ))
+                        ui.add_enabled_ui(state.mode != Mode::Bindings && !assigning, |ui| {
+                            ui.add(super::ui_foundation::text_field(
+                                egui::TextEdit::singleline(&mut query)
+                                    .id(egui::Id::new("workspace-query"))
+                                    .hint_text(if neural {
+                                        tr(
+                                            "Опишите, какую папку ищете…",
+                                            "Describe the folder you need…",
+                                        )
+                                    } else {
+                                        tr(
+                                            "Имя или полный путь папки…",
+                                            "Folder name or full path…",
+                                        )
+                                    })
+                                    .desired_width(f32::INFINITY),
+                            ))
+                        })
+                        .inner
                     })
                     .inner;
                 if state.focus {
@@ -873,6 +1068,18 @@ impl Shelf {
                     ("Ctrl H", tr("История", "History")),
                     ("Esc", tr("Закрыть", "Close")),
                 ];
+                if state.mode == Mode::Bindings {
+                    hints = vec![
+                        ("A–Z", tr("Открыть папку", "Open folder")),
+                        ("Delete", tr("Удалить назначение", "Remove binding")),
+                        ("Esc", tr("Закрыть", "Close")),
+                    ];
+                } else {
+                    hints.insert(
+                        1,
+                        ("G → A–Z / Ctrl G", tr("Назначить папку", "Assign folder")),
+                    );
+                }
                 if state.mode == Mode::Search {
                     hints.insert(
                         1,
@@ -952,6 +1159,56 @@ impl Shelf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_jump_assigns_in_picker_and_opens_from_another_shelf() {
+        let root = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let mut app = crate::tests::test_shelf(root.path());
+        let ctx = egui::Context::default();
+        let tap_g = |app: &mut Shelf| {
+            for pressed in [true, false] {
+                send_workspace_key(
+                    app,
+                    &ctx,
+                    egui::Event::Key {
+                        key: egui::Key::Z,
+                        physical_key: Some(egui::Key::G),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                );
+            }
+        };
+        assert!(app.open_working_folder(target.path().to_path_buf()));
+        assert_eq!(app.call(Command::ToggleFavoriteFolder)["favorite"], true);
+        app.workspace.open = true;
+        app.workspace_mode(Mode::Favorites, &ctx);
+        assert_eq!(app.workspace.items.len(), 1);
+        tap_g(&mut app);
+        assert!(app.workspace.assignment_target.is_some());
+        tap_g(&mut app);
+        assert!(app.workspace.assignment_target.is_none());
+        assert_eq!(
+            app.call(Command::ListFolderShortcuts)["items"][0]["key"],
+            "G"
+        );
+        app.workspace_close();
+        app.state = app.call(Command::SetTab {
+            tab: katran::interaction::ShelfTab::Images,
+        });
+        tap_g(&mut app);
+        assert!(app.workspace.open);
+        assert!(app.workspace.mode == Mode::Bindings);
+        tap_g(&mut app);
+        assert!(!app.workspace.open);
+        assert_eq!(app.state["tab"], "folder");
+        assert_eq!(
+            app.state["folder_path"].as_str().map(PathBuf::from),
+            target.path().canonicalize().ok()
+        );
+    }
 
     #[test]
     fn direct_notion_shortcut_opens_picker_and_respects_modal_ownership() {

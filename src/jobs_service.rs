@@ -455,6 +455,7 @@ impl Service {
                 detected_at_ms: now_ms(),
                 origin_json: &origin,
             },
+            false,
         )?;
         Ok(json!(self.get(id)?))
     }
@@ -563,6 +564,7 @@ impl Service {
     pub(crate) fn commit_prepared_reference(
         &mut self,
         prepared: PreparedReference,
+        clipboard: bool,
     ) -> Result<Value> {
         self.check_ingest_enabled(&prepared.name)?;
         validate_source(&prepared.source)?;
@@ -587,13 +589,38 @@ impl Service {
             .path
             .to_str()
             .ok_or_else(|| ApiError::new("invalid_argument", "Non-Unicode path"))?;
-        self.db.execute("INSERT INTO events(detected_at_ms,source,name,path,size,blob_hash,origin_json,reference_hash) VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)",params![now_ms(),prepared.source,prepared.name,path,prepared.size,serde_json::to_string(&prepared.origin).map_err(|e|ApiError::new("invalid_argument",e))?,prepared.content_hash])?;
-        let id = self.db.last_insert_rowid();
-        self.db.execute(
-            "UPDATE events SET modified_at_ms=?1 WHERE id=?2",
-            params![sorting::modified_ms(prepared.modified), id],
-        )?;
-        classification_runtime::enqueue(&self.db, id)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if clipboard {
+            use rusqlite::OptionalExtension;
+            let existing: Option<i64> = tx.query_row(
+                &format!("SELECT e.id FROM events e LEFT JOIN katran_properties p ON p.event_id=e.id
+                 WHERE e.path=?1 AND e.reference_hash=?2 AND e.blob_hash IS NULL
+                 AND e.legacy_source_ref=0 AND json_extract(e.delete_policy_json,'$.kind')='shelf_only'
+                 AND {}
+                 AND NOT EXISTS(SELECT 1 FROM files_pointers f WHERE f.event_id=e.id)
+                 AND NOT EXISTS(SELECT 1 FROM bull_members m WHERE m.member_id=e.id)
+                 AND {} ORDER BY COALESCE(p.pinned,0) DESC,e.detected_at_ms DESC,e.id DESC LIMIT 1",
+                    crate::catalogue_query::NON_FOLDER_IMAGE_SOURCES,
+                    crate::catalogue_query::visible_clipboard_images()),
+                params![path, prepared.content_hash], |row| row.get(0),
+            ).optional()?;
+            if let Some(id) = existing {
+                storage::promote_clipboard_arrival(&tx, id)?;
+                tx.commit()?;
+                return Ok(json!(self.get(id)?));
+            }
+        }
+        let arrival = if clipboard {
+            storage::clipboard_arrival_time(&tx)?
+        } else {
+            now_ms()
+        };
+        tx.execute("INSERT INTO events(detected_at_ms,source,name,path,size,blob_hash,origin_json,reference_hash,modified_at_ms) VALUES(?1,?2,?3,?4,?5,NULL,?6,?7,?8)",params![arrival,prepared.source,prepared.name,path,prepared.size,serde_json::to_string(&prepared.origin).map_err(|e|ApiError::new("invalid_argument",e))?,prepared.content_hash,sorting::modified_ms(prepared.modified)])?;
+        let id = tx.last_insert_rowid();
+        classification_runtime::enqueue(&tx, id)?;
+        tx.commit()?;
         Ok(json!(self.get(id)?))
     }
     pub(crate) fn begin_job(&mut self, mut command: Command) -> Result<Value> {
@@ -3459,7 +3486,7 @@ impl Service {
                 PreparedWork::Capture{ticket,snapshot}=>self.complete_capture(ticket,snapshot),
                 PreparedWork::LegacyCapture(snapshot)=>snapshot.and_then(|snapshot|self.commit_capture_snapshot(snapshot,capture::sequence_number())),
                 PreparedWork::Files{prepared,origin}=>{self.jobs.authorize_claimed_effect(ready)?;self.commit_files(prepared,origin)},
-                PreparedWork::Reference(prepared)=>self.commit_prepared_reference(prepared),
+                PreparedWork::Reference(prepared)=>self.commit_prepared_reference(prepared,false),
                 PreparedWork::Copy{events,plan,mut sink}=> {
                     self.validate_job_events(&events)?;
                     let receipt=copy_out::commit(&plan,&mut sink).map_err(|e|ApiError::new("clipboard_error",e))?;if receipt.failures.is_empty() {self.record_selection_publication(receipt.sequence,&events.iter().map(|event|event.id).collect::<Vec<_>>());}else{self.record_clipboard_publication(receipt.sequence);}

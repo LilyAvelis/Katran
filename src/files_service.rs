@@ -35,7 +35,7 @@ impl Service {
     ) -> Result<Value> {
         let mut items = Vec::with_capacity(prepared.len());
         for (input, prepared) in prepared {
-            let result = prepared.and_then(|pointer| self.commit_file(pointer, &origin));
+            let result = prepared.and_then(|pointer| self.commit_file(pointer, &origin, false));
             items.push(match result {
                 Ok(event) => json!({"ok":true,"path":input,"event":event}),
                 Err(error) => json!({"ok":false,"path":input,"error":error}),
@@ -48,6 +48,7 @@ impl Service {
         &mut self,
         pointer: files_pointer::Pointer,
         origin: &Origin,
+        clipboard: bool,
     ) -> Result<Value> {
         // Cheap commit fence: hashing stays on the worker. This catches common
         // stale paths but is not an identity guarantee or deletion authority.
@@ -102,6 +103,7 @@ impl Service {
                 detected_at_ms: crate::now_ms(),
                 origin_json: &origin,
             },
+            clipboard,
         )?;
         Ok(json!(self.get(id)?))
     }

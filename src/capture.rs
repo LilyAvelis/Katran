@@ -635,7 +635,7 @@ impl Service {
                             {
                                 continue;
                             }
-                            prepared.and_then(|value| self.commit_prepared_reference(value))
+                            prepared.and_then(|value| self.commit_prepared_reference(value, true))
                         }
                         PreparedFile::File(prepared) => {
                             if !self
@@ -644,7 +644,7 @@ impl Service {
                             {
                                 continue;
                             }
-                            prepared.and_then(|value| self.commit_file(value, &origin))
+                            prepared.and_then(|value| self.commit_file(value, &origin, true))
                         }
                     };
                     results.push(match result {
@@ -680,7 +680,7 @@ impl Service {
                     return Ok(json!({"captured":0,"state":"duplicate_snip"}));
                 }
                 let hash = prepared.hash().to_owned();
-                let id = crate::storage::commit_prepared_bytes(
+                let id = crate::storage::commit_clipboard_bytes(
                     &mut self.db,
                     &self.root,
                     self.quota,
@@ -703,7 +703,7 @@ impl Service {
                     self.clipboard_sequence = sequence;
                     return Ok(json!({"captured":0,"state":"tables_disabled"}));
                 }
-                let id = crate::storage::commit_prepared_bytes(
+                let id = crate::storage::commit_clipboard_bytes(
                     &mut self.db,
                     &self.root,
                     self.quota,
@@ -719,7 +719,7 @@ impl Service {
                     self.clipboard_sequence = sequence;
                     return Ok(json!({"captured":0,"state":"links_disabled"}));
                 }
-                let id = crate::storage::commit_prepared_bytes(
+                let id = crate::storage::commit_clipboard_bytes(
                     &mut self.db,
                     &self.root,
                     self.quota,
@@ -737,7 +737,7 @@ impl Service {
                     self.clipboard_sequence = sequence;
                     return Ok(json!({"captured":0,"state":"text_disabled"}));
                 }
-                let id = crate::storage::commit_prepared_bytes(
+                let id = crate::storage::commit_clipboard_bytes(
                     &mut self.db,
                     &self.root,
                     self.quota,
@@ -805,7 +805,7 @@ mod files_routing_tests {
                 sequence: 43,
                 payload: CapturePayload::Files {
                     origin: Origin::default(),
-                    paths: vec![file.clone()],
+                    paths: vec![image.clone(), file.clone()],
                 },
             },
             &service.root,
@@ -815,10 +815,13 @@ mod files_routing_tests {
         )
         .unwrap();
         let again = service.commit_capture_snapshot(repeated, 43).unwrap();
-        assert_eq!(
-            again["items"][0]["event"]["id"],
-            result["items"][1]["event"]["id"]
-        );
+        for index in 0..2 {
+            let first = &result["items"][index]["event"];
+            let second = &again["items"][index]["event"];
+            assert_eq!(second["id"], first["id"]);
+            assert_eq!(second["revision"], first["revision"]);
+            assert!(second["detected_at_ms"].as_i64() > first["detected_at_ms"].as_i64());
+        }
         let CapturePayload::PreparedFiles { items, .. } = disabled.payload else {
             panic!("expected files")
         };
@@ -958,15 +961,23 @@ mod snip_tests {
     }
 
     #[test]
-    fn edits_other_apps_and_later_identical_snips_remain_separate() {
+    fn identical_image_copies_refresh_the_original_card_outside_the_snip_echo() {
         let data = tempfile::tempdir().unwrap();
         let mut api = Service::open(data.path(), 10_000).unwrap();
         api.capture_enabled = true;
         let tool = Some("SnippingTool");
         assert_eq!(image(&mut api, 10, tool, 1)["captured"], 1);
-        assert_eq!(image(&mut api, 11, tool, 2)["captured"], 1);
-        assert_eq!(image(&mut api, 12, Some("Paint"), 2)["captured"], 1);
-        assert_eq!(image(&mut api, 13, tool, 2)["captured"], 1);
+        let second = image(&mut api, 11, tool, 2);
+        let again = image(&mut api, 12, Some("Paint"), 2);
+        assert_eq!(again["captured"], 1);
+        assert_eq!(again["event"]["id"], second["event"]["id"]);
+        assert!(
+            again["event"]["detected_at_ms"].as_i64() > second["event"]["detected_at_ms"].as_i64()
+        );
+        assert_eq!(
+            image(&mut api, 13, tool, 2)["event"]["id"],
+            second["event"]["id"]
+        );
         api.recent_clipboard_image.as_mut().unwrap().committed_at -= Duration::from_secs(2);
         assert_eq!(image(&mut api, 14, tool, 2)["captured"], 1);
         api.commit_capture_snapshot(
@@ -988,6 +999,107 @@ mod text_tests {
     impl crate::text_fragments::ClipboardSink for TextSink {
         fn write(&self, _: &str) -> Result<u32> {
             Ok(40)
+        }
+    }
+    #[test]
+    fn copied_again_is_the_first_arrival_and_keeps_its_pin_and_revision() {
+        use crate::{Command, interaction::ShelfTab, sorting::SortSpec};
+        for (tab, values) in [
+            (ShelfTab::Text, ["first note", "second note", "third note"]),
+            (
+                ShelfTab::Links,
+                [
+                    "https://example.test/first",
+                    "https://example.test/second",
+                    "https://example.test/third",
+                ],
+            ),
+            (ShelfTab::Pods, ["🐙", "🐄", "🦈"]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut api = Service::open(root.path(), 10000).unwrap();
+            api.capture_enabled = true;
+            api.settings.text_enabled = true;
+            api.settings.links_enabled = true;
+            api.settings.pods_enabled = true;
+            let capture = |api: &mut Service, sequence, value: &str| {
+                let snapshot = prepare_owned_snapshot_features(
+                    CaptureSnapshot {
+                        sequence,
+                        payload: CapturePayload::Text {
+                            origin: Origin::default(),
+                            text: value.into(),
+                        },
+                    },
+                    &api.root,
+                    api.quota,
+                    &[],
+                    (true, true, true, true, true, true),
+                )
+                .unwrap();
+                api.commit_capture_snapshot(snapshot, sequence).unwrap()["event"].clone()
+            };
+            let page = |api: &Service, reverse, cursor: Option<&str>| {
+                crate::catalogue_query::query_sorted_slice(
+                    &api.db,
+                    tab,
+                    "",
+                    1,
+                    cursor,
+                    SortSpec {
+                        reverse,
+                        ..Default::default()
+                    },
+                    false,
+                    None,
+                    None,
+                    0,
+                    (true, true, true, true),
+                )
+            };
+            let first = capture(&mut api, 10, values[0]);
+            let _second = capture(&mut api, 11, values[1]);
+            let third = capture(&mut api, 12, values[2]);
+            let id = first["id"].as_i64().unwrap();
+            api.dispatch(Command::TogglePins { ids: vec![id] }).unwrap();
+            let (old_page, old_cursor) = page(&api, false, None).unwrap();
+            assert_eq!(old_page[0].id, third["id"].as_i64().unwrap());
+            let (_, old_reverse) = page(&api, true, None).unwrap();
+            let repeated = capture(&mut api, 13, values[0]);
+            assert_eq!(repeated["id"], first["id"]);
+            assert_eq!(repeated["revision"], first["revision"]);
+            assert_eq!(repeated["modified_at_ms"], first["modified_at_ms"]);
+            assert!(repeated["detected_at_ms"].as_i64() > third["detected_at_ms"].as_i64());
+            assert_eq!(
+                api.db
+                    .query_row(
+                        "SELECT pinned FROM katran_properties WHERE event_id=?1",
+                        [id],
+                        |r| r.get::<_, bool>(0)
+                    )
+                    .unwrap(),
+                true
+            );
+            for (reverse, cursor) in [(false, old_cursor), (true, old_reverse)] {
+                assert_eq!(
+                    page(&api, reverse, cursor.as_deref()).unwrap_err().code,
+                    "stale_cursor"
+                );
+            }
+            let (updated, next) = page(&api, false, None).unwrap();
+            assert_eq!(updated[0].id, id);
+            let (second, _) = page(&api, false, next.as_deref()).unwrap();
+            assert_eq!(second[0].id, third["id"].as_i64().unwrap());
+            assert_eq!(
+                page(&api, true, None).unwrap().0[0].id,
+                _second["id"].as_i64().unwrap()
+            );
+            assert_eq!(
+                crate::storage::query_events(&api.db, "", 100, None)
+                    .unwrap()
+                    .len(),
+                3
+            );
         }
     }
     #[test]
@@ -1337,8 +1449,7 @@ mod table_capture_tests {
         }
     }
     #[test]
-    fn table_owner_marker_suppresses_later_sequences_without_deduplicating_external_equal_content()
-    {
+    fn table_owner_marker_suppresses_later_sequences_and_external_equal_content_refreshes() {
         for (html, text) in [(true, true), (false, true), (true, false), (false, false)] {
             let root = tempfile::tempdir().unwrap();
             let mut api = Service::open(root.path(), 10000).unwrap();
@@ -1416,13 +1527,16 @@ mod table_capture_tests {
                 .unwrap();
                 let result = api.commit_capture_snapshot(snapshot, sequence).unwrap();
                 assert_eq!(result["captured"], 1);
-                assert_ne!(result["event"]["id"], event["id"]);
+                assert_eq!(result["event"]["id"], event["id"]);
+                assert!(
+                    result["event"]["detected_at_ms"].as_i64() > event["detected_at_ms"].as_i64()
+                );
             }
             assert_eq!(
                 crate::storage::query_events(&api.db, "", 100, None)
                     .unwrap()
                     .len(),
-                3
+                1
             );
             // A private worker receipt is rechecked at commit if its token was
             // evicted while preparation was in flight. Do not swallow this sequence.

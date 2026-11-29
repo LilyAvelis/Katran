@@ -179,6 +179,41 @@ pub fn initialize(db: &Connection, root: &Path) -> Result<()> {
     tx.execute("DELETE FROM blobs WHERE NOT EXISTS(SELECT 1 FROM events WHERE events.blob_hash=blobs.hash)", [])?;
     tx.commit()?;
     crate::catalogue_schema::migrate(db)?;
+    // Additive indexes and cursor state are usable alongside older readers.
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS events_sort_arrival ON events(detected_at_ms,id);
+         CREATE INDEX IF NOT EXISTS events_shelf_arrival ON events(detected_at_ms,id)
+             WHERE legacy_source_ref=0 AND json_extract(delete_policy_json,'$.kind')='shelf_only';
+         CREATE INDEX IF NOT EXISTS events_reference_identity ON events(path,reference_hash)
+             WHERE blob_hash IS NULL;
+         CREATE TABLE IF NOT EXISTS clipboard_arrival_state(
+             singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL);
+         INSERT OR IGNORE INTO clipboard_arrival_state VALUES(1,0);",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clipboard_arrival_time(db: &Connection) -> rusqlite::Result<i64> {
+    let latest: Option<i64> =
+        db.query_row("SELECT MAX(detected_at_ms) FROM events", [], |row| {
+            row.get(0)
+        })?;
+    Ok(crate::now_ms().max(latest.unwrap_or(0).saturating_add(1)))
+}
+
+/// Reorder a saved card without changing its revision, origin or content-edit time.
+pub(crate) fn promote_clipboard_arrival(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE events SET detected_at_ms=?1 WHERE id=?2",
+        params![clipboard_arrival_time(tx)?, id],
+    )?;
+    tx.execute(
+        "UPDATE clipboard_arrival_state SET generation=generation+1 WHERE singleton=1",
+        [],
+    )?;
     Ok(())
 }
 
@@ -205,6 +240,7 @@ pub(crate) struct PreparedBlob {
     text: Option<String>,
     link: bool,
     table: bool,
+    clipboard: bool,
 }
 impl PreparedBlob {
     pub(crate) fn hash(&self) -> &str {
@@ -410,6 +446,7 @@ pub(crate) fn prepare_bytes(
         text: None,
         link: false,
         table: false,
+        clipboard: false,
     })
 }
 
@@ -422,6 +459,16 @@ pub(crate) fn commit_prepared_bytes(
     prepared: PreparedBlob,
 ) -> Result<i64> {
     commit_blob(db, root, quota, prepared, false)
+}
+
+pub(crate) fn commit_clipboard_bytes(
+    db: &mut Connection,
+    root: &Path,
+    quota: u64,
+    mut prepared: PreparedBlob,
+) -> Result<i64> {
+    prepared.clipboard = true;
+    commit_prepared_bytes(db, root, quota, prepared)
 }
 
 pub(crate) fn commit_translated_png(
@@ -889,30 +936,65 @@ fn commit_blob_in(
     translated: bool,
 ) -> Result<i64> {
     let path = publish_blob_in(tx, root, quota, &prepared)?;
-    // Resolve exact Text and Link values against visible events under the writer
-    // lock. Hidden BULL members keep their own event and may share the same blob.
-    // Reusing a visible event preserves its metadata, pin, timestamps and revision.
+    // Exact content can share a blob across cards and shelves. Only reuse an
+    // eligible visible card, under the same writer lock as its arrival update.
     if let Some(content) = prepared.text.as_deref()
-        && !prepared.table
+        && (!prepared.table || prepared.clipboard)
     {
-        use rusqlite::OptionalExtension;
-        let fragments = if prepared.link {
-            "link_fragments"
+        let (fragments, contents) = match (prepared.table, prepared.link) {
+            (true, _) => ("table_fragments", "table_contents"),
+            (_, true) => ("link_fragments", "text_contents"),
+            _ => ("text_fragments", "text_contents"),
+        };
+        let order = if prepared.clipboard {
+            "e.detected_at_ms DESC,"
         } else {
-            "text_fragments"
+            ""
         };
         let existing: Option<i64> = tx.query_row(
-            &format!("SELECT e.id FROM events e JOIN {fragments} t ON t.event_id=e.id JOIN text_contents c ON c.blob_hash=e.blob_hash LEFT JOIN katran_properties p ON p.event_id=e.id WHERE e.blob_hash=?1 AND c.content=?2 AND (NOT ?3 OR (e.source='notion_reader')=?4) AND NOT EXISTS(SELECT 1 FROM bull_members m WHERE m.member_id=e.id) AND NOT EXISTS(SELECT 1 FROM page_moves pm WHERE pm.event_id=e.id) ORDER BY COALESCE(p.pinned,0) DESC,e.id DESC LIMIT 1"),
+            &format!("SELECT e.id FROM events e JOIN {fragments} t ON t.event_id=e.id JOIN {contents} c ON c.blob_hash=e.blob_hash LEFT JOIN katran_properties p ON p.event_id=e.id WHERE e.blob_hash=?1 AND c.content=?2 AND (NOT ?3 OR (e.source='notion_reader')=?4) AND NOT EXISTS(SELECT 1 FROM bull_members m WHERE m.member_id=e.id) AND NOT EXISTS(SELECT 1 FROM page_moves pm WHERE pm.event_id=e.id) ORDER BY COALESCE(p.pinned,0) DESC,{order}e.id DESC LIMIT 1"),
             params![prepared.hash, content, prepared.is_pod(), prepared.source == "notion_reader"], |row| row.get(0),
         ).optional()?;
         if let Some(id) = existing {
+            if prepared.clipboard {
+                promote_clipboard_arrival(tx, id)?;
+            }
+            return Ok(id);
+        }
+    }
+    if prepared.clipboard && prepared.text.is_none() {
+        let existing: Option<i64> = tx
+            .query_row(
+                &format!(
+                    "SELECT e.id FROM events e LEFT JOIN katran_properties p ON p.event_id=e.id
+             WHERE e.blob_hash=?1 AND e.legacy_source_ref=0
+             AND json_extract(e.delete_policy_json,'$.kind')='shelf_only'
+             AND {} AND {} AND NOT {}
+             AND NOT EXISTS(SELECT 1 FROM files_pointers f WHERE f.event_id=e.id)
+             AND NOT EXISTS(SELECT 1 FROM bull_members m WHERE m.member_id=e.id)
+             ORDER BY COALESCE(p.pinned,0) DESC,e.detected_at_ms DESC,e.id DESC LIMIT 1",
+                    crate::file_types::sql_image_predicate(),
+                    crate::catalogue_query::visible_clipboard_images(),
+                    crate::catalogue_query::TRANSLATION_MEMBERSHIP
+                ),
+                [&prepared.hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            promote_clipboard_arrival(tx, id)?;
             return Ok(id);
         }
     }
     let encoded = path
         .to_str()
         .ok_or_else(|| ApiError::new("invalid_argument", "Non-Unicode path"))?;
-    tx.execute("INSERT INTO events(detected_at_ms,source,name,path,size,blob_hash,origin_json) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![crate::now_ms(),prepared.source,prepared.name,encoded,prepared.size,prepared.hash,serde_json::to_string(&prepared.origin).map_err(|error|ApiError::new("invalid_argument",error))?])?;
+    let arrival = if prepared.clipboard {
+        clipboard_arrival_time(tx)?
+    } else {
+        crate::now_ms()
+    };
+    tx.execute("INSERT INTO events(detected_at_ms,source,name,path,size,blob_hash,origin_json) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![arrival,prepared.source,prepared.name,encoded,prepared.size,prepared.hash,serde_json::to_string(&prepared.origin).map_err(|error|ApiError::new("invalid_argument",error))?])?;
     let id = tx.last_insert_rowid();
     if translated {
         tx.execute("INSERT INTO translated_images(event_id) VALUES(?1)", [id])?;

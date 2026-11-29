@@ -16,10 +16,11 @@ pub(crate) struct PreparedFile<'a> {
     pub origin_json: &'a str,
 }
 
-/// Reuse does not change the original event, including its revision and metadata.
+/// Reuse keeps the pointer identity and revision. Clipboard arrivals update recency.
 pub(crate) fn insert_or_reuse(
     db: &mut Connection,
     file: &PreparedFile<'_>,
+    clipboard: bool,
 ) -> rusqlite::Result<i64> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing: Option<i64> = tx
@@ -30,12 +31,27 @@ pub(crate) fn insert_or_reuse(
         )
         .optional()?;
     if let Some(id) = existing {
+        if clipboard {
+            let visible: bool = tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM bull_members WHERE member_id=?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if visible {
+                crate::storage::promote_clipboard_arrival(&tx, id)?;
+            }
+        }
         tx.commit()?;
         return Ok(id);
     }
+    let arrival = if clipboard {
+        crate::storage::clipboard_arrival_time(&tx)?
+    } else {
+        file.detected_at_ms
+    };
     tx.execute(
         "INSERT INTO events(detected_at_ms,source,name,path,size,blob_hash,origin_json,reference_hash,modified_at_ms) VALUES(?1,'files',?2,?3,?4,NULL,?5,?6,?7)",
-        params![file.detected_at_ms, file.name, file.path, file.size, file.origin_json, file.reference_hash, file.modified_at_ms],
+        params![arrival, file.name, file.path, file.size, file.origin_json, file.reference_hash, file.modified_at_ms],
     )?;
     let id = tx.last_insert_rowid();
     tx.execute(
