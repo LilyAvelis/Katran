@@ -59,7 +59,8 @@ jobs:
           if ((Get-FileHash "$resources/apple.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8cb7eb78303459c10a90d70cd2ee85adae6c331985692570024487f3656c7474') { throw 'Apple emoji resource mismatch' }
           New-Item -ItemType Directory -Force assets/emoji-bundle | Out-Null
           Copy-Item "$resources/apple.zip" assets/emoji-bundle/apple.zip
-          Invoke-WebRequest 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-11-12-39/ffmpeg-n9.0.2-49-gc179411bbb-win64-lgpl-shared-9.0.zip' -OutFile "$resources/media-runtime.zip"
+          # Upstream autobuilds expire. Katran 4.3.0 ships the exact pinned archive.
+          Invoke-WebRequest 'https://github.com/LilyAvelis/Katran/releases/download/v4.3.0/Katran-4.3.0-media-runtime.zip' -OutFile "$resources/media-runtime.zip"
           python scripts/media-runtime.py "$resources/media-runtime.zip" "$env:RUNNER_TEMP/media-preflight"
           if ($LASTEXITCODE -ne 0) { throw 'Media runtime preflight failed' }
           $tools = "$env:RUNNER_TEMP/media-preflight/tools"
