@@ -111,18 +111,38 @@ fn shelf_content_width(available_width: f32, reserved_scrollbar_width: f32) -> f
     (available_width - reserved_scrollbar_width).max(1.0)
 }
 
+pub(super) fn double_click_delay() -> f64 {
+    #[cfg(windows)]
+    {
+        let milliseconds =
+            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        f64::from(milliseconds) / 1000.0
+    }
+    #[cfg(not(windows))]
+    {
+        0.5
+    }
+}
+
 pub(super) struct Click {
     id: i64,
+    position: egui::Pos2,
     revision: Value,
     view_generation: Value,
     activation_serial: Value,
     selection: Value,
     cursor: Value,
     deadline: f64,
+    second_press_in_time: bool,
     defer_replace: bool,
 }
 
 impl Click {
+    fn near(&self, position: egui::Pos2, ctx: &egui::Context) -> bool {
+        let distance = ctx.options(|options| options.input_options.max_click_dist);
+        self.position.distance_sq(position) <= distance * distance
+    }
+
     fn matches_view(&self, state: &Value) -> bool {
         self.view_generation == state["view_generation"]
             && self.activation_serial == state["activation_serial"]
@@ -150,15 +170,34 @@ impl Shelf {
         let Some(id) = event["id"].as_i64() else {
             return;
         };
-        let (now, modifiers) = ctx.input(|input| (input.time, input.modifiers));
+        let Some(position) = response.interact_pointer_pos() else {
+            return;
+        };
+        let (now, modifiers) = ctx.input(|input| {
+            let modifiers = input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed: false,
+                        modifiers,
+                    } if *button == primary && *pos == position => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or(input.modifiers);
+            (input.time, modifiers)
+        });
         let previous = self.shelf_click.take();
         let plain = modifiers.is_none();
         if plain
-            && response.double_clicked_by(primary)
             && previous.is_some_and(|click| {
                 click.id == id
                     && click.revision == event["revision"]
-                    && now <= click.deadline
+                    && (now <= click.deadline || click.second_press_in_time)
+                    && click.near(position, ctx)
                     && click.matches_view(&self.state)
             })
         {
@@ -183,30 +222,48 @@ impl Shelf {
                 .as_array()
                 .is_some_and(|selection| selection.contains(&event["id"]))
         {
-            let delay = ctx.options(|options| options.input_options.max_double_click_delay);
             self.shelf_click = Some(Click {
                 id,
+                position,
                 revision: event["revision"].clone(),
                 view_generation: self.state["view_generation"].clone(),
                 activation_serial: self.state["activation_serial"].clone(),
                 selection: self.state["selected"].clone(),
                 cursor: self.state["cursor"].clone(),
-                deadline: now + delay,
+                deadline: now + self.shelf_double_click_delay,
+                second_press_in_time: false,
                 defer_replace,
             });
         }
     }
 
     fn settle_shelf_click(&mut self, ctx: &egui::Context, visible: &[Value]) {
-        let Some(click) = self.shelf_click.take() else {
+        let Some(mut click) = self.shelf_click.take() else {
             return;
         };
-        let (now, focused) = ctx.input(|input| (input.time, input.focused));
+        let (now, focused, second_press) = ctx.input(|input| {
+            let pointer = &input.pointer;
+            let second_press = pointer.button_down(egui::PointerButton::Primary)
+                && pointer.could_any_button_be_click()
+                && pointer
+                    .press_start_time()
+                    .is_some_and(|time| time <= click.deadline);
+            (
+                input.time,
+                input.focused,
+                pointer.press_origin().filter(|_| second_press),
+            )
+        });
         if !focused
             || self.modal_owns_input()
             || self.overlay_ui.pending
             || !click.matches_view(&self.state)
         {
+            return;
+        }
+        if second_press.is_some_and(|position| click.near(position, ctx)) {
+            click.second_press_in_time = true;
+            self.shelf_click = Some(click);
             return;
         }
         if now < click.deadline {
@@ -1165,6 +1222,7 @@ mod tests {
             let pasted = Arc::new(Mutex::new(Vec::new()));
             let clipboard = Arc::new(Mutex::new(Vec::new()));
             app.native_window = 8;
+            app.shelf_double_click_delay = 0.62;
             let api = app.api.as_mut().unwrap();
             api.set_overlay_host(Box::new(Receiver {
                 foreground: 8,
@@ -1242,7 +1300,7 @@ mod tests {
                         .center()
                 }
             });
-            let click = |app: &mut Shelf, time| {
+            let click = |app: &mut Shelf, time, duration, modifiers| {
                 frame(
                     app,
                     time,
@@ -1252,34 +1310,49 @@ mod tests {
                             pos,
                             button: egui::PointerButton::Primary,
                             pressed: true,
-                            modifiers: egui::Modifiers::NONE,
+                            modifiers,
                         },
                     ],
                 );
                 frame(
                     app,
-                    time + 0.01,
+                    time + duration,
                     vec![egui::Event::PointerButton {
                         pos,
                         button: egui::PointerButton::Primary,
                         pressed: false,
-                        modifiers: egui::Modifiers::NONE,
+                        modifiers,
                     }],
                 );
             };
-            click(&mut app, 1.0);
+            let plain = egui::Modifiers::NONE;
+            click(&mut app, 1.0, 0.01, plain);
             assert!(app.shelf_click.is_some(), "{view:?}");
+            frame(&mut app, 1.35, vec![]);
             assert_eq!(app.selected_ids(), ids, "{view:?}");
-            frame(&mut app, 1.4, vec![]);
+            frame(&mut app, 1.7, vec![]);
             assert_eq!(app.selected_ids(), [ids[0]], "{view:?}");
             assert!(!app.overlay_ui.pending);
 
-            select_group(&mut app);
-            click(&mut app, 2.0);
-            assert_eq!(app.selected_ids(), ids, "{view:?}");
-            click(&mut app, 2.1);
+            app.state = app.call(Command::Select {
+                id: ids[1],
+                mode: SelectionMode::Replace,
+            });
+            click(&mut app, 2.0, 0.01, egui::Modifiers::CTRL);
+            let group = [ids[1], ids[0]];
+            assert_eq!(app.selected_ids(), group, "{view:?}");
+            click(&mut app, 2.1, 0.01, plain);
+            assert_eq!(app.selected_ids(), group, "{view:?}");
+            match view {
+                // A pair inside Windows' delay but outside egui's default.
+                View::Gallery => click(&mut app, 2.56, 0.01, plain),
+                // The preceding Ctrl+click is close enough to form an egui triple.
+                View::List => click(&mut app, 2.2, 0.01, plain),
+                // The second press is timely even if its release arrives later.
+                View::Details => click(&mut app, 2.71, 0.05, plain),
+            }
             assert!(app.overlay_ui.pending, "{view:?}: {}", app.message);
-            assert_eq!(app.selected_ids(), ids, "{view:?}");
+            assert_eq!(app.selected_ids(), group, "{view:?}");
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 let result = app.call(Command::CompletePastePrevious { owner_window: 8 });
@@ -1290,7 +1363,7 @@ mod tests {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(*clipboard.lock().unwrap(), ["🐄🦈"], "{view:?}");
+            assert_eq!(*clipboard.lock().unwrap(), ["🦈🐄"], "{view:?}");
             assert_eq!(*pasted.lock().unwrap(), [(target(7), 77)], "{view:?}");
         }
     }
