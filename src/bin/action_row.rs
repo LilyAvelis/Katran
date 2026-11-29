@@ -61,6 +61,41 @@ mod tests {
         egui_extras::install_image_loaders(&ctx);
         ctx
     }
+
+    #[test]
+    fn hovering_an_action_shows_a_tooltip_only_when_there_is_text() {
+        for (shortcut, expected) in [("", false), ("Ctrl C", true)] {
+            let ctx = context(1.0);
+            ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+            let mut pointer = None;
+            let mut tooltip_shown = false;
+            for _ in 0..5 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events: pointer
+                            .map(egui::Event::PointerMoved)
+                            .into_iter()
+                            .collect(),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let row = ActionRow::new(ActionPresentation {
+                            label: "Synthetic command",
+                            icon: crate::action_icons::icon("copy"),
+                            primary_shortcut: shortcut,
+                            full_shortcut_tooltip: shortcut,
+                        })
+                        .show(ui, false);
+                        tooltip_shown |= row.is_tooltip_open();
+                        pointer = Some(row.rect.center());
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            assert_eq!(tooltip_shown, expected, "{shortcut:?}");
+        }
+    }
+
     #[test]
     fn production_catalogue_frames_and_text_fit_measured_regions() {
         assert_eq!(primary_shortcut("Ctrl Plus / Ctrl Equals"), "Ctrl Plus");

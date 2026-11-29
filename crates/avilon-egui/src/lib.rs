@@ -200,6 +200,10 @@ impl<'a> ActionRow<'a> {
                 self.2.label_color,
             );
         caps.paint(ui, regions.keys, &self.2.keycaps);
-        response.on_hover_text(self.0.full_shortcut_tooltip)
+        if self.0.full_shortcut_tooltip.trim().is_empty() {
+            response
+        } else {
+            response.on_hover_text(self.0.full_shortcut_tooltip)
+        }
     }
 }
