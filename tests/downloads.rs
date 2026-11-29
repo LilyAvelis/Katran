@@ -76,6 +76,82 @@ impl Trash for FakeTrash {
         Ok(())
     }
 }
+struct RemovingTrash;
+impl Trash for RemovingTrash {
+    fn recycle(&self, path: &Path) -> katran::api::Result<()> {
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn recycled_download_can_return_with_identical_bytes_even_after_restart() {
+    use katran::{interaction::ShelfTab, source_policy::SourceId};
+    let shelf = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("again.pdf");
+    let bytes = b"identical download";
+    fs::write(&path, bytes).unwrap();
+    let mut api = Service::open(shelf.path(), 100_000).unwrap();
+    api.set_trash(Box::new(RemovingTrash));
+    let mut settings = Settings::defaults(100_000);
+    settings.downloads_folder = Some(folder.path().into());
+    settings.downloads_enabled = true;
+    call(&mut api, Command::SetSettings { settings });
+    let first = source_api::wait_event(&mut api, SourceId::Downloads, &path);
+    let first_id = first["id"].as_i64().unwrap();
+    let result = call(
+        &mut api,
+        Command::DeleteSelection {
+            ids: vec![first_id],
+            confirmed: false,
+        },
+    );
+    assert_eq!(result["deleted"], 1, "{result}");
+    assert!(!path.exists());
+    fs::write(&path, bytes).unwrap();
+    let second = source_api::wait_event(&mut api, SourceId::Downloads, &path);
+    let second_id = second["id"].as_i64().unwrap();
+    assert_ne!(first_id, second_id);
+    call(
+        &mut api,
+        Command::SetTab {
+            tab: ShelfTab::Downloads,
+        },
+    );
+    let listing = call(
+        &mut api,
+        Command::BrowseShelf {
+            query: String::new(),
+            limit: 20,
+            after_id: None,
+        },
+    );
+    assert!(
+        listing["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["id"] == second_id)
+    );
+    assert!(source_api::settle(&mut api, SourceId::Downloads).is_empty());
+
+    let result = call(
+        &mut api,
+        Command::DeleteSelection {
+            ids: vec![second_id],
+            confirmed: false,
+        },
+    );
+    assert_eq!(result["deleted"], 1, "{result}");
+    drop(api);
+    // Simulates profiles left with the old durable receipt and no event.
+    fs::write(&path, bytes).unwrap();
+    let mut api = Service::open(shelf.path(), 100_000).unwrap();
+    let third = source_api::wait_event(&mut api, SourceId::Downloads, &path);
+    assert_ne!(third["id"].as_i64().unwrap(), second_id);
+    assert!(source_api::settle(&mut api, SourceId::Downloads).is_empty());
+}
 #[test]
 fn recycling_checks_revision_and_containment_before_injected_boundary() {
     let shelf = tempfile::tempdir().unwrap();

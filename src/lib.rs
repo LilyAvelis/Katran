@@ -42,6 +42,7 @@ mod folder_import;
 pub mod folder_launch;
 pub mod folder_search_rank;
 pub mod folder_semantic;
+mod folder_shortcuts;
 pub mod folder_transfer;
 pub mod folder_watch;
 mod foreground_windows;
@@ -62,7 +63,6 @@ pub mod media_playback;
 pub mod media_playback_mpv;
 pub mod media_runtime;
 mod media_service;
-mod folder_shortcuts;
 pub mod notion;
 pub mod notion_reader;
 pub mod notion_rich;
@@ -1105,7 +1105,9 @@ impl Service {
                 safe_recycle::list_recovery(path)
             }
             Command::FavoriteFolders { query } => self.folder_entries(true, &query),
-            Command::ListFolderShortcuts => Ok(serde_json::json!({"items": folder_shortcuts::list(&self.root)?})),
+            Command::ListFolderShortcuts => {
+                Ok(serde_json::json!({"items": folder_shortcuts::list(&self.root)?}))
+            }
             Command::SetFolderShortcut { key, path } => {
                 folder_shortcuts::set(&self.root, &key, &path)?;
                 Ok(serde_json::json!({"saved": true}))

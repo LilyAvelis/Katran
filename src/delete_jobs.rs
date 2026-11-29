@@ -274,6 +274,15 @@ impl Service {
                         items.push(json!({"ok":true,"id":id,"original_removed":receipt.removed,"recycle":receipt.recycle}));
                         continue;
                     }
+                    let is_download = self.get(id).is_ok_and(|event| {
+                        matches!(
+                            event.delete_policy,
+                            DeletePolicy::LiveOriginal {
+                                source_id: crate::source_policy::SourceId::Downloads,
+                                ..
+                            }
+                        )
+                    });
                     let exists: bool = self.db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM events WHERE id=?1)",
                         [id],
@@ -289,7 +298,14 @@ impl Service {
                     };
                     match shelf {
                         Ok(shelf) if exists && shelf["deleted"].as_u64() == Some(0) => items.push(json!({"ok":false,"id":id,"skipped_pinned":true,"original_removed":receipt.removed,"recycle":receipt.recycle,"shelf":shelf})),
-                        Ok(shelf)=> {count+=1;items.push(json!({"ok":true,"id":id,"skipped_pinned":false,"original_missing":receipt.missing,"original_removed":receipt.removed,"recycle":receipt.recycle,"shelf_missing":!exists,"shelf":shelf}));}
+                        Ok(shelf)=> {
+                            // The watcher may have observed neither the disappearance nor a
+                            // replacement with identical metadata while recycling ran.
+                            if receipt.removed && is_download {
+                                let _ = self.source_runtime.rescan(crate::source_policy::SourceId::Downloads);
+                            }
+                            count+=1;items.push(json!({"ok":true,"id":id,"skipped_pinned":false,"original_missing":receipt.missing,"original_removed":receipt.removed,"recycle":receipt.recycle,"shelf_missing":!exists,"shelf":shelf}));
+                        }
                         Err(error)=>items.push(json!({"ok":false,"id":id,"original_removed":receipt.removed,"recycle":receipt.recycle,"error":error})),
                     }
                 }

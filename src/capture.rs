@@ -1070,15 +1070,14 @@ mod text_tests {
             assert_eq!(repeated["revision"], first["revision"]);
             assert_eq!(repeated["modified_at_ms"], first["modified_at_ms"]);
             assert!(repeated["detected_at_ms"].as_i64() > third["detected_at_ms"].as_i64());
-            assert_eq!(
+            assert!(
                 api.db
                     .query_row(
                         "SELECT pinned FROM katran_properties WHERE event_id=?1",
                         [id],
                         |r| r.get::<_, bool>(0)
                     )
-                    .unwrap(),
-                true
+                    .unwrap()
             );
             for (reverse, cursor) in [(false, old_cursor), (true, old_reverse)] {
                 assert_eq!(

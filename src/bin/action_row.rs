@@ -72,10 +72,7 @@ mod tests {
             for _ in 0..5 {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
-                        events: pointer
-                            .map(egui::Event::PointerMoved)
-                            .into_iter()
-                            .collect(),
+                        events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
                         ..Default::default()
                     },
                     |ui| {

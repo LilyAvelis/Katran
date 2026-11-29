@@ -46,12 +46,16 @@ impl Service {
         let source = configuration.source_id.as_str();
         let key = path.to_string_lossy().to_lowercase();
         let root_key = root.to_string_lossy().to_lowercase();
-        let receipt:Option<(String,i64)>=self.db.query_row("SELECT hash,event_id FROM source_receipts WHERE source_id=?1 AND root_key=?2 AND path_key=?3",params![source,root_key,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((hash, id)) = receipt
-            && hash == item.content_hash
-            && self.get(id).is_err()
-        {
-            return Ok(None);
+        // Screenshot receipts suppress unchanged deleted entries. Downloads
+        // with a verified file at the path are eligible even after recycling.
+        if configuration.source_id.is_screenshot() {
+            let receipt:Option<(String,i64)>=self.db.query_row("SELECT hash,event_id FROM source_receipts WHERE source_id=?1 AND root_key=?2 AND path_key=?3",params![source,root_key,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if let Some((hash, id)) = receipt
+                && hash == item.content_hash
+                && self.get(id).is_err()
+            {
+                return Ok(None);
+            }
         }
         let previous:Option<(i64,String)>=self.db.query_row("SELECT p.event_id,e.reference_hash FROM source_projection p JOIN events e ON e.id=p.event_id WHERE p.source_id=?1 AND p.generation=?2 AND p.path_key=?3",params![source,configuration.generation,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((id, hash)) = previous

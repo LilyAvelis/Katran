@@ -499,6 +499,26 @@ impl Shelf {
             self.copy_notion_database_links();
             return;
         }
+        let folder_shelf = !self.workspace.open
+            && self.state["tab"] == "folder"
+            && self.state["preview"].is_null()
+            && !self.notion_database_active()
+            && !self.modal_owns_input()
+            && (!super::search_or_text_edit_focused(ctx)
+                || ctx.memory(|memory| memory.has_focus(egui::Id::new("shelf-search"))));
+        let folder_picker = self.workspace.open
+            && self.workspace.mode != Mode::Bindings
+            && self.workspace.assignment_target.is_none();
+        if (folder_shelf || folder_picker)
+            && self.state["settings_open"] != true
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G))
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("shelf-search")));
+            self.workspace.open = true;
+            self.workspace.opened_frame = ctx.cumulative_frame_nr();
+            self.workspace_mode(Mode::Bindings, ctx);
+            return;
+        }
         // G is a shelf command only when no editor or other modal owns input.
         if !self.workspace.open
             && !self.modal_owns_input()
@@ -529,29 +549,29 @@ impl Shelf {
                 }
                 return;
             }
-            if ctx.cumulative_frame_nr() > self.workspace.opened_frame {
-                if let Some(letter) = take_physical_letter(ctx, None) {
-                    if let Some(index) = self
-                        .workspace
-                        .binding_keys
-                        .iter()
-                        .position(|key| key == &letter.to_string())
-                    {
-                        let path = self.workspace.items[index].clone();
-                        if !self.open_working_folder(path) {
-                            self.workspace.error = Some(self.message.clone());
-                        }
-                    } else {
-                        self.workspace.error = Some(
-                            tr(
-                                "Для этой буквы папка не назначена",
-                                "No folder is assigned to this letter",
-                            )
-                            .into(),
-                        );
+            if ctx.cumulative_frame_nr() > self.workspace.opened_frame
+                && let Some(letter) = take_physical_letter(ctx, None)
+            {
+                if let Some(index) = self
+                    .workspace
+                    .binding_keys
+                    .iter()
+                    .position(|key| key.starts_with(letter))
+                {
+                    let path = self.workspace.items[index].clone();
+                    if !self.open_working_folder(path) {
+                        self.workspace.error = Some(self.message.clone());
                     }
-                    return;
+                } else {
+                    self.workspace.error = Some(
+                        tr(
+                            "Для этой буквы папка не назначена",
+                            "No folder is assigned to this letter",
+                        )
+                        .into(),
+                    );
                 }
+                return;
             }
         } else if self.workspace.open {
             if self.workspace.assignment_target.is_some() {
@@ -585,9 +605,8 @@ impl Shelf {
                 && self.state["settings_open"] != true
                 && let Some(path) = self.workspace.items.get(self.workspace.selected)
                 && !path.as_os_str().is_empty()
-                && (ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G))
-                    || (!super::search_or_text_edit_focused(ctx)
-                        && take_physical_letter(ctx, Some('G')).is_some()))
+                && !super::search_or_text_edit_focused(ctx)
+                && take_physical_letter(ctx, Some('G')).is_some()
             {
                 self.workspace.error = None;
                 self.workspace.assignment_target = Some(path.clone());
@@ -1075,10 +1094,8 @@ impl Shelf {
                         ("Esc", tr("Закрыть", "Close")),
                     ];
                 } else {
-                    hints.insert(
-                        1,
-                        ("G → A–Z / Ctrl G", tr("Назначить папку", "Assign folder")),
-                    );
+                    hints.insert(1, ("G → A–Z", tr("Назначить папку", "Assign folder")));
+                    hints.insert(2, ("Ctrl G", tr("Переходы", "Folder jumps")));
                 }
                 if state.mode == Mode::Search {
                     hints.insert(
@@ -1159,6 +1176,50 @@ impl Shelf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_g_opens_folder_jumps_with_search_focused() {
+        let root = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let mut app = crate::tests::test_shelf(root.path());
+        let ctx = egui::Context::default();
+        assert!(app.open_working_folder(target.path().to_path_buf()));
+        let saved = app.call(Command::SetFolderShortcut {
+            key: "S".into(),
+            path: target.path().to_path_buf(),
+        });
+        assert_eq!(saved["saved"], true);
+        for picker in [true, false] {
+            if picker {
+                app.workspace.open = true;
+                app.workspace_mode(Mode::Search, &ctx);
+                app.workspace.query = "Synthetic search".into();
+            }
+            let search = egui::Id::new(if picker {
+                "workspace-query"
+            } else {
+                "shelf-search"
+            });
+            ctx.memory_mut(|memory| memory.request_focus(search));
+            send_workspace_key(
+                &mut app,
+                &ctx,
+                egui::Event::Key {
+                    key: egui::Key::G,
+                    physical_key: Some(egui::Key::G),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+            );
+            assert!(app.workspace.open);
+            assert!(app.workspace.mode == Mode::Bindings);
+            assert!(app.workspace.assignment_target.is_none());
+            assert_eq!(app.workspace.binding_keys, ["S"]);
+            assert!(!ctx.memory(|memory| memory.has_focus(search)));
+            app.workspace_close();
+        }
+    }
 
     #[test]
     fn folder_jump_assigns_in_picker_and_opens_from_another_shelf() {

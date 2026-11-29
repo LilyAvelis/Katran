@@ -69,8 +69,10 @@ original. Public CommitFolderCandidates/CommitScreenshotMatches reject raw claim
 with untrusted_worker_result. Projection membership and current generation must
 still match immediately before deletion authorization.
 
-Source receipts survive shelf record removal to prevent unchanged resurrection;
-a later content revision/revert gets a fresh ID. Projection availability hides
+Screenshot source receipts survive shelf record removal to prevent unchanged
+resurrection. Downloads can reappear with identical bytes at the same path after
+recycling; a verified scan creates a fresh arrival even with an old receipt.
+A later content revision/revert gets a fresh ID. Projection availability hides
 missing originals without erasing arrival history. Browse uses indexed SQL
 filter/search/cursor before LIMIT; it does not materialize/stat unrelated history.
 Pixel classification uses a persistent continuing queue and indexed digests.
