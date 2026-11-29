@@ -41,6 +41,7 @@ impl Shelf {
         self.video_visible = visible;
         let leaving_fullscreen = !visible && self.exit_collection_fullscreen(ctx);
         if !visible {
+            self.shelf_click = None;
             self.stop_media_preview();
             self.tag_menu.close(ctx);
             self.workspace_close_notion();

@@ -141,6 +141,10 @@ impl Shelf {
                                 ui.id().with(("details-row", index, id)),
                                 egui::Sense::click_and_drag(),
                             );
+                            #[cfg(test)]
+                            ctx.data_mut(|data| {
+                                data.insert_temp(egui::Id::new(("test-details-card", id)), rect);
+                            });
                             if cursor || response.hovered() {
                                 ui.painter().rect_filled(
                                     rect,
@@ -241,23 +245,7 @@ impl Shelf {
                                 self.start_drag(ids, ctx);
                             }
                             self.open_item_actions(id, &response, ctx);
-                            if response.clicked() || response.double_clicked() {
-                                self.state = self.call(Command::Select {
-                                    id,
-                                    mode: mode(ctx.input(|i| i.modifiers)),
-                                });
-                                if response.double_clicked() {
-                                    if is_notion_row(event) {
-                                        self.run("open".into(), ctx);
-                                    } else {
-                                        self.start_job(
-                                            Command::RunAction { id: "open".into() },
-                                            false,
-                                            ctx.clone(),
-                                        );
-                                    }
-                                }
-                            }
+                            self.shelf_item_click(event, &response, ctx);
                         }
                     }
                 }

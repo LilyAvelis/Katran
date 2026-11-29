@@ -111,7 +111,124 @@ fn shelf_content_width(available_width: f32, reserved_scrollbar_width: f32) -> f
     (available_width - reserved_scrollbar_width).max(1.0)
 }
 
+pub(super) struct Click {
+    id: i64,
+    revision: Value,
+    view_generation: Value,
+    activation_serial: Value,
+    selection: Value,
+    cursor: Value,
+    deadline: f64,
+    defer_replace: bool,
+}
+
+impl Click {
+    fn matches_view(&self, state: &Value) -> bool {
+        self.view_generation == state["view_generation"]
+            && self.activation_serial == state["activation_serial"]
+            && self.selection == state["selected"]
+            && self.cursor == state["cursor"]
+            && state["preview"].is_null()
+    }
+}
+
 impl Shelf {
+    pub(super) fn shelf_item_click(
+        &mut self,
+        event: &Value,
+        response: &egui::Response,
+        ctx: &egui::Context,
+    ) {
+        let primary = egui::PointerButton::Primary;
+        if !response.clicked_by(primary)
+            || self.api.is_none()
+            || self.modal_owns_input()
+            || self.overlay_ui.pending
+        {
+            return;
+        }
+        let Some(id) = event["id"].as_i64() else {
+            return;
+        };
+        let (now, modifiers) = ctx.input(|input| (input.time, input.modifiers));
+        let previous = self.shelf_click.take();
+        let plain = modifiers.is_none();
+        if plain
+            && response.double_clicked_by(primary)
+            && previous.is_some_and(|click| {
+                click.id == id
+                    && click.revision == event["revision"]
+                    && now <= click.deadline
+                    && click.matches_view(&self.state)
+            })
+        {
+            self.run("paste_previous".into(), ctx);
+            return;
+        }
+
+        // A first click on a selected group member might start a double click.
+        // Leave the selection intact until the click interval has elapsed.
+        let defer_replace = plain
+            && self.state["selected"]
+                .as_array()
+                .is_some_and(|selection| selection.len() > 1 && selection.contains(&event["id"]));
+        if !defer_replace {
+            self.state = self.call(Command::Select {
+                id,
+                mode: mode(modifiers),
+            });
+        }
+        if plain
+            && self.state["selected"]
+                .as_array()
+                .is_some_and(|selection| selection.contains(&event["id"]))
+        {
+            let delay = ctx.options(|options| options.input_options.max_double_click_delay);
+            self.shelf_click = Some(Click {
+                id,
+                revision: event["revision"].clone(),
+                view_generation: self.state["view_generation"].clone(),
+                activation_serial: self.state["activation_serial"].clone(),
+                selection: self.state["selected"].clone(),
+                cursor: self.state["cursor"].clone(),
+                deadline: now + delay,
+                defer_replace,
+            });
+        }
+    }
+
+    fn settle_shelf_click(&mut self, ctx: &egui::Context, visible: &[Value]) {
+        let Some(click) = self.shelf_click.take() else {
+            return;
+        };
+        let (now, focused) = ctx.input(|input| (input.time, input.focused));
+        if !focused
+            || self.modal_owns_input()
+            || self.overlay_ui.pending
+            || !click.matches_view(&self.state)
+        {
+            return;
+        }
+        if now < click.deadline {
+            if click.defer_replace {
+                ctx.request_repaint_after(Duration::from_secs_f64(click.deadline - now));
+            }
+            self.shelf_click = Some(click);
+            return;
+        }
+        if click.defer_replace
+            && self.api.is_some()
+            && visible
+                .iter()
+                .any(|event| event["id"] == click.id && event["revision"] == click.revision)
+        {
+            self.state = self.call(Command::Select {
+                id: click.id,
+                mode: SelectionMode::Replace,
+            });
+        }
+    }
+
     pub(super) fn shelf_view(
         &mut self,
         root: &mut egui::Ui,
@@ -951,19 +1068,7 @@ impl Shelf {
                                         self.start_drag(ids, ctx);
                                     }
                                     self.open_item_actions(id, &response, ctx);
-                                    if response.clicked() || response.double_clicked() {
-                                        self.state = self.call(Command::Select {
-                                            id,
-                                            mode: mode(ctx.input(|i| i.modifiers)),
-                                        });
-                                        if response.double_clicked() {
-                                            if is_notion_row(event) {
-                                                self.run("open".into(), ctx);
-                                            } else {
-                                                self.start_job(Command::RunAction { id: "open".into() }, false, ctx.clone());
-                                            }
-                                        }
-                                    }
+                                    self.shelf_item_click(event, &response, ctx);
                                 }
                             }));
                                 }
@@ -981,6 +1086,7 @@ impl Shelf {
                     });
                 }
             });
+        self.settle_shelf_click(ctx, visible);
         self.images.end_frame(ctx);
     }
 }
@@ -989,6 +1095,205 @@ impl Shelf {
 mod tests {
     use super::*;
     use katran::preview_view::{Point, Size};
+
+    #[test]
+    fn shelf_click_selects_one_and_double_click_pastes_the_ordered_group() {
+        use katran::{
+            interaction::{ShelfTab, View},
+            overlay,
+        };
+        use std::sync::{Arc, Mutex};
+
+        fn target(hwnd: u64) -> overlay::Target {
+            overlay::Target {
+                hwnd,
+                pid: hwnd as u32,
+                process_started: hwnd,
+            }
+        }
+        struct Receiver {
+            foreground: u64,
+            pasted: Arc<Mutex<Vec<(overlay::Target, u32)>>>,
+        }
+        impl overlay::Host for Receiver {
+            fn foreground(&mut self) -> overlay::Result<u64> {
+                Ok(self.foreground)
+            }
+            fn identity(&mut self, hwnd: u64) -> overlay::Result<overlay::Target> {
+                Ok(target(hwnd))
+            }
+            fn work_area(&mut self, _: u64) -> overlay::Result<overlay::WorkArea> {
+                unreachable!()
+            }
+            fn wait_modifiers_released(&mut self) -> overlay::Result<()> {
+                Ok(())
+            }
+            fn activate(&mut self, hwnd: u64) -> overlay::Result<()> {
+                self.foreground = hwnd;
+                Ok(())
+            }
+            fn send_paste(
+                &mut self,
+                expected: overlay::Target,
+                sequence: u32,
+            ) -> overlay::Result<()> {
+                self.pasted.lock().unwrap().push((expected, sequence));
+                Ok(())
+            }
+            fn foreground_visit(
+                &mut self,
+                _: u64,
+            ) -> overlay::Result<Option<overlay::ForegroundVisit>> {
+                Ok(Some(overlay::ForegroundVisit {
+                    target: Some(target(7)),
+                    owner_foreground: self.foreground == 8,
+                    visit_epoch: 1,
+                }))
+            }
+        }
+        struct Clipboard(Arc<Mutex<Vec<String>>>);
+        impl katran::text_fragments::ClipboardSink for Clipboard {
+            fn write(&self, text: &str) -> katran::Result<u32> {
+                self.0.lock().unwrap().push(text.to_owned());
+                Ok(77)
+            }
+        }
+
+        for view in [View::Gallery, View::List, View::Details] {
+            let root = tempfile::tempdir().unwrap();
+            let mut app = super::super::tests::test_shelf(root.path());
+            let pasted = Arc::new(Mutex::new(Vec::new()));
+            let clipboard = Arc::new(Mutex::new(Vec::new()));
+            app.native_window = 8;
+            let api = app.api.as_mut().unwrap();
+            api.set_overlay_host(Box::new(Receiver {
+                foreground: 8,
+                pasted: pasted.clone(),
+            }));
+            api.set_text_clipboard_sink(Box::new(Clipboard(clipboard.clone())));
+            app.call(Command::SetTabEnabled {
+                tab: ShelfTab::Pods,
+                enabled: true,
+            });
+            let ids = ["🐄", "🦈"].map(|text| {
+                app.call(Command::IngestText {
+                    text: text.into(),
+                    source: "test".into(),
+                })["id"]
+                    .as_i64()
+                    .unwrap()
+            });
+            app.state = app.call(Command::SetTab {
+                tab: ShelfTab::Pods,
+            });
+            app.state = app.call(Command::SetView { view });
+            app.refresh();
+            let visible = app.events.clone();
+            app.state = app.call(Command::SetVisible {
+                ids: visible
+                    .iter()
+                    .filter_map(|event| event["id"].as_i64())
+                    .collect(),
+            });
+            let select_group = |app: &mut Shelf| {
+                app.state = app.call(Command::Select {
+                    id: ids[0],
+                    mode: SelectionMode::Replace,
+                });
+                app.state = app.call(Command::Select {
+                    id: ids[1],
+                    mode: SelectionMode::Toggle,
+                });
+            };
+            select_group(&mut app);
+
+            let ctx = egui::Context::default();
+            let frame = |app: &mut Shelf, time, events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 680.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let gallery = view == View::Gallery;
+                        app.shelf_view(ui, &ctx, &visible, gallery, if gallery { 4 } else { 1 });
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            frame(&mut app, 0.0, vec![]);
+            let pos = ctx.data(|data| {
+                if view == View::Details {
+                    data.get_temp::<egui::Rect>(egui::Id::new(("test-details-card", ids[0])))
+                        .unwrap()
+                        .center()
+                } else {
+                    let index = visible
+                        .iter()
+                        .position(|event| event["id"] == ids[0])
+                        .unwrap();
+                    data.get_temp::<Vec<egui::Rect>>(egui::Id::new("test-shelf-card-rects"))
+                        .unwrap()[index]
+                        .center()
+                }
+            });
+            let click = |app: &mut Shelf, time| {
+                frame(
+                    app,
+                    time,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                frame(
+                    app,
+                    time + 0.01,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            };
+            click(&mut app, 1.0);
+            assert!(app.shelf_click.is_some(), "{view:?}");
+            assert_eq!(app.selected_ids(), ids, "{view:?}");
+            frame(&mut app, 1.4, vec![]);
+            assert_eq!(app.selected_ids(), [ids[0]], "{view:?}");
+            assert!(!app.overlay_ui.pending);
+
+            select_group(&mut app);
+            click(&mut app, 2.0);
+            assert_eq!(app.selected_ids(), ids, "{view:?}");
+            click(&mut app, 2.1);
+            assert!(app.overlay_ui.pending, "{view:?}: {}", app.message);
+            assert_eq!(app.selected_ids(), ids, "{view:?}");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let result = app.call(Command::CompletePastePrevious { owner_window: 8 });
+                if result["state"] != "copying" {
+                    assert_eq!(result["state"], "sent", "{view:?}: {}", app.message);
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(*clipboard.lock().unwrap(), ["🐄🦈"], "{view:?}");
+            assert_eq!(*pasted.lock().unwrap(), [(target(7), 77)], "{view:?}");
+        }
+    }
 
     #[test]
     fn pods_preview_metadata_layout_keeps_canvas_full_width_and_scroll_bounded() {

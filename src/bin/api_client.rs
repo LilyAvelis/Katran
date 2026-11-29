@@ -1149,6 +1149,7 @@ impl Shelf {
         }
     }
     pub(super) fn start_drag(&mut self, ids: Vec<i64>, ctx: &egui::Context) {
+        self.shelf_click = None;
         if self.native_drag.is_some() || self.job.is_some() {
             return;
         }
