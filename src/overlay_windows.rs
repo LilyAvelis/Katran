@@ -101,7 +101,32 @@ mod native {
             sequence: u32,
         ) -> Result<()> {
             self.wait_modifiers_released()?;
-            self.lease_check(owner, epoch, expected, LeasePhase::ActivatingTarget)?;
+            // Foreground activation and keyboard focus are separate during a
+            // cross-process window switch. Keep the original lease while
+            // waiting for Windows to report a keyboard recipient in that window.
+            let deadline = Instant::now() + Duration::from_millis(250);
+            loop {
+                self.lease_check(owner, epoch, expected, LeasePhase::ActivatingTarget)?;
+                let mut info = GUITHREADINFO {
+                    cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                let target = hwnd(expected.hwnd);
+                if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok()
+                    && info.hwndActive == target
+                    && (info.hwndFocus == target
+                        || unsafe { IsChild(target, info.hwndFocus) }.as_bool())
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(fail(
+                        "focus_not_ready",
+                        "Previous window did not regain keyboard focus; text remains on the clipboard",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
             self.send_paste(expected, sequence)
         }
         fn consume_visit(&mut self, owner: u64, epoch: u64) -> Result<()> {
