@@ -204,14 +204,20 @@ impl Shelf {
         }
     }
 
-    pub(super) fn record_shelf_search(&mut self) {
-        if std::mem::take(&mut self.shelf_search_input.record_query)
-            && !self.query.trim().is_empty()
-        {
+    pub(super) fn submit_shelf_search(&mut self, ctx: &Context) {
+        if !std::mem::take(&mut self.shelf_search_input.record_query) {
+            return;
+        }
+        if !self.query.trim().is_empty() {
             self.call(Command::ShelfSearchHistory {
                 query: Some(self.query.clone()),
             });
             self.shelf_search_input.history = None;
+        }
+        if !self.emoji_ai.enabled {
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("shelf-search")));
+            self.navigation_input.clear_search_focus();
+            self.state = self.call(Command::ReselectFirstVisible);
         }
     }
 

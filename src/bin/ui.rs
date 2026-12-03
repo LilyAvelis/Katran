@@ -1492,7 +1492,7 @@ impl Shelf {
                         }
                     }
                 }
-                self.record_shelf_search();
+                self.submit_shelf_search(&ctx);
                 if self.api.is_some() {
                     let tabs = self.call(Command::Tabs);
                     let text_enabled = tabs["tabs"].as_array().is_some_and(|tabs| {
@@ -3622,6 +3622,17 @@ mod tests {
         app.call(Command::SetTab {
             tab: katran::interaction::ShelfTab::Images,
         });
+        for (index, name) in ["qw-first.png", "qw-second.png", "other.png"]
+            .into_iter()
+            .enumerate()
+        {
+            let event = app.call(Command::IngestBytes {
+                name: name.into(),
+                bytes: vec![index as u8],
+                source: "test".into(),
+            });
+            assert!(event["id"].is_i64());
+        }
         app.shortcuts = serde_json::from_value(app.call(Command::Shortcuts)).unwrap();
         let ctx = egui::Context::default();
         ui_style::install(&ctx);
@@ -3664,7 +3675,19 @@ mod tests {
         assert!(app.query.is_empty());
         press(&mut app, pair(egui::Key::W, "w"));
         assert_eq!(app.query, "qw");
+        assert_eq!(app.events.len(), 2);
+        let first = app.events[0]["id"].as_i64().unwrap();
+        let second = app.events[1]["id"].as_i64().unwrap();
+        app.call(Command::Select {
+            id: second,
+            mode: SelectionMode::Replace,
+        });
         press(&mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert!(!ctx.memory(|m| m.has_focus(search)));
+        assert_eq!(app.query, "qw");
+        assert_eq!(app.events.len(), 2);
+        assert_eq!(app.state["cursor"], first);
+        assert_eq!(app.state["selected"], serde_json::json!([first]));
         assert_eq!(
             app.call(Command::ShelfSearchHistory { query: None }),
             serde_json::json!(["qw"])
