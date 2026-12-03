@@ -60,7 +60,7 @@ impl Service {
             let result = desktop_pins::toggle(&self.db, &ids)?;
             self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
             if result.iter().any(|item| item.error.is_none()) {
-                self.interaction.reselect_after_transform();
+                self.interaction.reselect_after_metadata_edit();
             }
             return Ok(json!({"items":result}));
         }
@@ -73,7 +73,7 @@ impl Service {
         let result = pinned::toggle_pins(&self.db, &ids)?;
         self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
         if result.iter().any(|item| item.error.is_none()) {
-            self.interaction.reselect_after_transform();
+            self.interaction.reselect_after_metadata_edit();
         }
         Ok(json!({"items":result}))
     }

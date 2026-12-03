@@ -266,6 +266,9 @@ fn metadata_edits_keep_session_but_visibility_and_settings_close_it() {
         .as_u64()
         .unwrap();
     ok(&mut service, Command::TogglePins { ids: vec![id] });
+    assert_eq!(ok(&mut service, Command::MediaState)["token"], token);
+    ok(&mut service, Command::SetVisible { ids: vec![id] });
+    assert_eq!(ok(&mut service, Command::MediaState)["token"], token);
     ok(
         &mut service,
         Command::AssignTagSlot {
@@ -273,6 +276,8 @@ fn metadata_edits_keep_session_but_visibility_and_settings_close_it() {
             slot: Some(1),
         },
     );
+    assert_eq!(ok(&mut service, Command::MediaState)["token"], token);
+    ok(&mut service, Command::SetVisible { ids: vec![id] });
     assert_eq!(ok(&mut service, Command::MediaState)["token"], token);
     let mut settings: katran::settings::Settings =
         serde_json::from_value(ok(&mut service, Command::GetSettings)).unwrap();

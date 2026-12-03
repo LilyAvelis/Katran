@@ -1,60 +1,6 @@
 use crate::{ApiError, Result, SelectionRef, Service};
 use serde_json::{Value, json};
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Command;
-
-    #[test]
-    fn selected_page_publishes_markdown_as_text() {
-        const MARKDOWN: &str = "# Привет\n\n**Содержимое страницы**\n";
-
-        struct Sink;
-        impl crate::text_fragments::ClipboardSink for Sink {
-            fn write(&self, text: &str) -> Result<u32> {
-                assert_eq!(text, MARKDOWN);
-                Ok(42)
-            }
-        }
-
-        let root = tempfile::tempdir().unwrap();
-        let mut service = Service::open(root.path(), 10000).unwrap();
-        service.set_text_clipboard_sink(Box::new(Sink));
-        let vault = crate::pages::vault(root.path()).unwrap();
-        std::fs::write(vault.join("Page.md"), MARKDOWN).unwrap();
-        service.interaction.tab = crate::interaction::ShelfTab::Pages;
-        let page = service.browse_pages("", 10, None).unwrap();
-        service.interaction.cursor = page["events"][0]["id"].as_i64();
-        assert!(service.interaction.cursor.is_some());
-
-        let copy = service.dispatch(Command::CopySelectedObjects).unwrap();
-        assert_eq!(copy["clipboard_sequence"], 42);
-        assert_eq!(copy["text_copied"], true);
-
-        // Enter uses this same background copy before its previous-window lease.
-        let job = service.begin_job(Command::CopySelectedObjects).unwrap();
-        let id = crate::domain_jobs::JobId(job["job_id"].as_u64().unwrap());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let status = service.poll_job(id).unwrap();
-            if status["state"] == "succeeded" {
-                assert_eq!(status["result"]["clipboard_sequence"], 42);
-                assert_eq!(status["result"]["text_copied"], true);
-                break;
-            }
-            assert!(
-                matches!(
-                    status["state"].as_str(),
-                    Some("queued" | "running" | "ready")
-                ),
-                "{status}"
-            );
-            assert!(std::time::Instant::now() < deadline, "Copy job timed out");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
 impl Service {
     pub(crate) fn copy_notion_page_links(
         &mut self,
@@ -283,5 +229,60 @@ impl Service {
             result["text_copied"] = json!(false);
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Command;
+
+    #[test]
+    fn selected_page_publishes_markdown_as_text() {
+        const MARKDOWN: &str = "# Привет\n\n**Содержимое страницы**\n";
+
+        struct Sink;
+        impl crate::text_fragments::ClipboardSink for Sink {
+            fn write(&self, text: &str) -> Result<u32> {
+                assert_eq!(text, MARKDOWN);
+                Ok(42)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut service = Service::open(root.path(), 10000).unwrap();
+        service.set_text_clipboard_sink(Box::new(Sink));
+        let vault = crate::pages::vault(root.path()).unwrap();
+        std::fs::write(vault.join("Page.md"), MARKDOWN).unwrap();
+        service.interaction.tab = crate::interaction::ShelfTab::Pages;
+        let page = service.browse_pages("", 10, None).unwrap();
+        service.interaction.cursor = page["events"][0]["id"].as_i64();
+        assert!(service.interaction.cursor.is_some());
+
+        let copy = service.dispatch(Command::CopySelectedObjects).unwrap();
+        assert_eq!(copy["clipboard_sequence"], 42);
+        assert_eq!(copy["text_copied"], true);
+
+        // Enter uses this same background copy before its previous-window lease.
+        let job = service.begin_job(Command::CopySelectedObjects).unwrap();
+        let id = crate::domain_jobs::JobId(job["job_id"].as_u64().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = service.poll_job(id).unwrap();
+            if status["state"] == "succeeded" {
+                assert_eq!(status["result"]["clipboard_sequence"], 42);
+                assert_eq!(status["result"]["text_copied"], true);
+                break;
+            }
+            assert!(
+                matches!(
+                    status["state"].as_str(),
+                    Some("queued" | "running" | "ready")
+                ),
+                "{status}"
+            );
+            assert!(std::time::Instant::now() < deadline, "Copy job timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

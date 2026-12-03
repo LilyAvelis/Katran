@@ -1277,6 +1277,9 @@ pub fn resolve(id: &str, state: &Interaction, capture: bool) -> Option<Dispatch>
         }
         "toggle_pinned_view" => command(Command::TogglePinnedView),
         "shelf_search" => Dispatch::Intent(serde_json::json!({"intent":"toggle_shelf_search"})),
+        "search_history_back" | "search_history_forward" => {
+            Dispatch::Intent(serde_json::json!({"intent":id}))
+        }
         "folder_favorites" if state.tab == crate::interaction::ShelfTab::All => {
             Dispatch::Intent(serde_json::json!({"intent":"folder_favorites"}))
         }

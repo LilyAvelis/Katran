@@ -367,7 +367,7 @@ impl Service {
         }
         tx.commit()?;
         self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
-        self.interaction.reselect_after_transform();
+        self.interaction.reselect_after_metadata_edit();
         Ok(json!({"items":items}))
     }
 
