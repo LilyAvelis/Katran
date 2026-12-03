@@ -374,21 +374,29 @@ impl Editor {
                     self.pending_binding.is_some() && !self.replaceable,
                     raised,
                     true,
+                    None,
                 )
                 .on_hover_text(tr("Применить сочетание", "Apply shortcut"))
                 .clicked()
                 {
                     return self.confirm_pending();
                 }
-                if keycap_button(ui, "Esc", true, raised, true)
+                if keycap_button(ui, "Esc", true, raised, true, None)
                     .on_hover_text(tr("Отмена", "Cancel"))
                     .clicked()
                 {
                     return Some(Intent::Cancel);
                 }
-                if keycap_button(ui, "⌫", !self.current_binding.is_empty(), raised, true)
-                    .on_hover_text(tr("Очистить · Ctrl+Backspace", "Clear · Ctrl+Backspace"))
-                    .clicked()
+                if keycap_button(
+                    ui,
+                    "⌫",
+                    !self.current_binding.is_empty(),
+                    raised,
+                    true,
+                    None,
+                )
+                .on_hover_text(tr("Очистить · Ctrl+Backspace", "Clear · Ctrl+Backspace"))
+                .clicked()
                 {
                     return self.choice(2);
                 }
@@ -458,7 +466,14 @@ pub fn binding_button(
     raised: bool,
 ) -> egui::Response {
     let (label, alternatives) = binding_labels(binding.unwrap_or_default());
-    let response = keycap_button(ui, &label, enabled, raised, false);
+    let response = keycap_button(
+        ui,
+        &label,
+        enabled,
+        raised,
+        false,
+        Some(egui::Color32::from_rgb(255, 160, 147)),
+    );
     if let Some(full) = alternatives {
         if enabled {
             response.on_hover_text(full)
@@ -468,6 +483,33 @@ pub fn binding_button(
     } else {
         response
     }
+}
+
+pub(super) fn second_binding_button(
+    ui: &mut egui::Ui,
+    binding: Option<&str>,
+    enabled: bool,
+    raised: bool,
+) -> egui::Response {
+    let label = binding.map_or_else(|| "2nd".to_owned(), display_chord);
+    let help = tr(
+        "Второе сочетание · нажмите сочетание или две буквы, затем Enter",
+        "Second shortcut · press a shortcut or two letters, then Enter",
+    );
+    let tooltip = if binding.is_some() {
+        format!("{label} · {help}")
+    } else {
+        help.to_owned()
+    };
+    keycap_button(
+        ui,
+        &label,
+        enabled,
+        raised,
+        true,
+        Some(egui::Color32::from_rgb(255, 164, 112)),
+    )
+    .on_hover_text(tooltip)
 }
 
 fn display_key(key: &str) -> &str {
@@ -526,20 +568,18 @@ fn keycap_button(
     enabled: bool,
     raised: bool,
     small: bool,
+    accent: Option<egui::Color32>,
 ) -> egui::Response {
     use egui::{Color32, FontId};
     let font_size = if small { 13.0 } else { 15.0 };
     let max_width = ui
         .available_width()
         .clamp(28.0, if small { 80.0 } else { 208.0 });
-    let accent = Color32::from_rgb(255, 160, 147);
     if raised {
         let color = if !enabled {
             ui.visuals().weak_text_color()
-        } else if !small {
-            accent
         } else {
-            ui.visuals().text_color()
+            accent.unwrap_or_else(|| ui.visuals().text_color())
         };
         let padding = if small { 16.0 } else { 26.0 };
         let mut job = egui::text::LayoutJob::simple_singleline(
@@ -596,7 +636,7 @@ fn keycap_button(
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = egui::vec2(if small { 7.0 } else { 11.0 }, 3.0);
         let mut text = egui::RichText::new(label).size(font_size);
-        if enabled && !small {
+        if enabled && let Some(accent) = accent {
             text = text.color(accent);
         }
         let width = ui

@@ -58,7 +58,8 @@ fn second_shortcut_button(
     label: &str,
     editor: &mut Option<super::shortcuts_ui::Editor>,
     enabled: bool,
-    raised: bool,
+    raised_rows: bool,
+    raised_editor: bool,
 ) -> Option<super::shortcuts_ui::Intent> {
     if !shortcut.rebindable
         || (shortcut.binding.is_none()
@@ -67,23 +68,12 @@ fn second_shortcut_button(
     {
         return None;
     }
-    let caption = shortcut
-        .second_binding
-        .as_deref()
-        .unwrap_or(super::i18n::tr(
-            "Назначить 2-е сочетание",
-            "Set 2nd Shortcut",
-        ));
-    let anchor = ui.add_enabled(
+    let anchor = super::shortcuts_ui::second_binding_button(
+        ui,
+        shortcut.second_binding.as_deref(),
         enabled,
-        egui::Button::new(
-            egui::RichText::new(caption).color(egui::Color32::from_rgb(255, 164, 112)),
-        ),
+        raised_rows,
     );
-    let anchor = anchor.on_hover_text(super::i18n::tr(
-        "Нажмите сочетание или две буквы подряд, затем Enter",
-        "Press a shortcut or two letters in sequence, then Enter",
-    ));
     let opened = anchor.clicked();
     if opened {
         *editor = Some(
@@ -103,7 +93,7 @@ fn second_shortcut_button(
         &anchor,
         opened,
         super::action_icons::icon(&shortcut.id),
-        raised,
+        raised_editor,
     );
     if !open {
         *editor = None;
@@ -2631,7 +2621,7 @@ impl State {
              intent = action;
              if !open { self.editor = None; }
             }
-            if let Some(action) = second_shortcut_button(ui, shortcut, shortcut_label, &mut self.editor, self.tab_hotkey_target.is_none(), raised_keycaps) {
+            if let Some(action) = second_shortcut_button(ui, shortcut, shortcut_label, &mut self.editor, self.tab_hotkey_target.is_none(), raised_rows, raised_keycaps) {
              intent = Some(action);
             }
            });
@@ -2648,7 +2638,7 @@ impl State {
            if shortcut.rebindable {
             if ui.add_enabled(self.tab_hotkey_target.is_none(),egui::Button::new(super::i18n::tr("Изменить", "Change"))).clicked(){edit=Some(shortcut.clone());}
             if ui.button(super::i18n::tr("Сбросить", "Reset")).clicked(){let r=call(api,Command::SetShortcut{id:shortcut.id.clone(),binding:None,replace:false,reset:true});if r["ok"]==false{self.error=r["error"]["message"].as_str().unwrap_or(super::i18n::tr("Ошибка", "Error")).into();}}
-            second_intent = second_shortcut_button(ui, shortcut, shortcut_label, &mut self.editor, self.tab_hotkey_target.is_none(), raised_keycaps);
+            second_intent = second_shortcut_button(ui, shortcut, shortcut_label, &mut self.editor, self.tab_hotkey_target.is_none(), raised_rows, raised_keycaps);
            }else{ui.weak(super::i18n::tr("Системное сочетание", "System shortcut"));}
           });
           if let (Some(editor), Some(intent)) = (self.editor.as_mut(), second_intent)
