@@ -2363,6 +2363,13 @@ impl Shelf {
         Some(Command::CopySmart { items })
     }
     pub(super) fn run(&mut self, id: String, ctx: &egui::Context) {
+        if matches!(
+            id.as_str(),
+            "search_history_back" | "search_history_forward"
+        ) {
+            self.recall_shelf_search(id == "search_history_back", ctx);
+            return;
+        }
         if self.run_notion_database_action(&id, ctx) {
             return;
         }
@@ -2665,6 +2672,8 @@ impl Shelf {
                     | "pods"
                     | "files"
             );
+        let previous_tab = self.state["tab"].clone();
+        let previous_sort = self.state["sort"].clone();
         let r = self.call(Command::RunAction { id });
         if sort_action && r["sort"].is_object() {
             let enabled = self.call(Command::GetSettings)["sort_notifications"] != false;
@@ -2676,6 +2685,13 @@ impl Shelf {
             self.state = self.call(Command::Interaction);
         } else {
             self.state = self.call(Command::Interaction);
+            if self.state["tab"] != previous_tab {
+                self.reset_shelf_search(ctx);
+            }
+            if sort_action && self.state["tab"] == "folder" && self.state["sort"] != previous_sort {
+                self.events.clear();
+                self.next_cursor = None;
+            }
             if !tab_action || !self.show_preloaded_tab(ctx) {
                 self.refresh();
             }

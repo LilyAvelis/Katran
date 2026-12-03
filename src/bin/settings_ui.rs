@@ -52,6 +52,64 @@ pub struct State {
     notion_error: String,
 }
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(450);
+fn second_shortcut_button(
+    ui: &mut egui::Ui,
+    shortcut: &katran::shortcuts::ShortcutInfo,
+    label: &str,
+    editor: &mut Option<super::shortcuts_ui::Editor>,
+    enabled: bool,
+    raised: bool,
+) -> Option<super::shortcuts_ui::Intent> {
+    if !shortcut.rebindable
+        || (shortcut.binding.is_none()
+            && shortcut.second_binding.is_none()
+            && !shortcut.id.starts_with("search_history_"))
+    {
+        return None;
+    }
+    let caption = shortcut
+        .second_binding
+        .as_deref()
+        .unwrap_or(super::i18n::tr(
+            "Назначить 2-е сочетание",
+            "Set 2nd Shortcut",
+        ));
+    let anchor = ui.add_enabled(
+        enabled,
+        egui::Button::new(
+            egui::RichText::new(caption).color(egui::Color32::from_rgb(255, 164, 112)),
+        ),
+    );
+    let anchor = anchor.on_hover_text(super::i18n::tr(
+        "Нажмите сочетание или две буквы подряд, затем Enter",
+        "Press a shortcut or two letters in sequence, then Enter",
+    ));
+    let opened = anchor.clicked();
+    if opened {
+        *editor = Some(
+            super::shortcuts_ui::Editor::new(
+                &shortcut.id,
+                label,
+                shortcut.second_binding.clone().unwrap_or_default(),
+            )
+            .second(),
+        );
+    }
+    let active = editor
+        .as_mut()
+        .filter(|editor| editor.id == shortcut.id && editor.second)?;
+    let (open, intent) = active.show_popover(
+        ui,
+        &anchor,
+        opened,
+        super::action_icons::icon(&shortcut.id),
+        raised,
+    );
+    if !open {
+        *editor = None;
+    }
+    intent
+}
 fn apply_editor_intent(
     api: &mut Service,
     editor: &mut super::shortcuts_ui::Editor,
@@ -2568,10 +2626,13 @@ impl State {
               &shortcut.id, shortcut_label, shortcut.binding.clone().unwrap_or_default(),
              ).with_confirmation());
             }
-            if let Some(editor) = self.editor.as_mut().filter(|editor| editor.id == shortcut.id) {
+            if let Some(editor) = self.editor.as_mut().filter(|editor| editor.id == shortcut.id && !editor.second) {
              let (open, action) = editor.show_popover(ui, &anchor, opened, icon, raised_keycaps);
              intent = action;
              if !open { self.editor = None; }
+            }
+            if let Some(action) = second_shortcut_button(ui, shortcut, shortcut_label, &mut self.editor, self.tab_hotkey_target.is_none(), raised_keycaps) {
+             intent = Some(action);
             }
            });
            if let (Some(editor), Some(action)) = (self.editor.as_mut(), intent)
@@ -2581,14 +2642,20 @@ impl State {
            }
            return;
           }
+          let mut second_intent = None;
           SettingsRow::show(ui,shortcut_label,shortcut.binding.as_deref().unwrap_or(super::i18n::tr("Не назначено", "Not assigned")),|ui|{
            ui.add(super::action_icons::icon(&shortcut.id).size(16.0).image());
            if shortcut.rebindable {
             if ui.add_enabled(self.tab_hotkey_target.is_none(),egui::Button::new(super::i18n::tr("Изменить", "Change"))).clicked(){edit=Some(shortcut.clone());}
             if ui.button(super::i18n::tr("Сбросить", "Reset")).clicked(){let r=call(api,Command::SetShortcut{id:shortcut.id.clone(),binding:None,replace:false,reset:true});if r["ok"]==false{self.error=r["error"]["message"].as_str().unwrap_or(super::i18n::tr("Ошибка", "Error")).into();}}
+            second_intent = second_shortcut_button(ui, shortcut, shortcut_label, &mut self.editor, self.tab_hotkey_target.is_none(), raised_keycaps);
            }else{ui.weak(super::i18n::tr("Системное сочетание", "System shortcut"));}
           });
-          if self.editor.as_ref().is_some_and(|e|e.id==shortcut.id) && let Some(editor)=self.editor.as_mut() {
+          if let (Some(editor), Some(intent)) = (self.editor.as_mut(), second_intent)
+              && apply_editor_intent(api, editor, intent, &mut self.draft, self.tab_hotkey_target) {
+           self.editor=None;
+          }
+          if self.editor.as_ref().is_some_and(|e|e.id==shortcut.id && !e.second) && let Some(editor)=self.editor.as_mut() {
            ui.separator();if let Some(intent)=editor.render(ui) && apply_editor_intent(api,editor,intent,&mut self.draft,self.tab_hotkey_target){self.editor=None;if let Some(tab)=self.tab_hotkey_target.take(){self.tab_hotkey_statuses.remove(&tab);}}ui.separator();
           }
          });

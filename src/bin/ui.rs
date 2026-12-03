@@ -30,6 +30,7 @@ mod optical_gpu;
 mod overlay_ui;
 mod palette;
 mod pinned_ui;
+mod shelf_search_input;
 
 #[cfg(test)]
 mod tag_lifecycle_tests {
@@ -345,6 +346,8 @@ struct Shelf {
     shelf_click: Option<shelf_view::Click>,
     shelf_double_click_delay: f64,
     navigation_input: navigation_input::State,
+    shelf_search_input: shelf_search_input::State,
+    selection_reset_serial: u64,
     overlay_ui: overlay_ui::State,
     pods_ui: pods_ui::State,
     emoji_ai: emoji_ai_ui::State,
@@ -536,8 +539,12 @@ mod folder_launch_tests {
 impl Shelf {
     fn apply_tab_bar_command(&mut self, command: Command, ctx: &egui::Context) {
         let reorder_only = matches!(command, Command::MoveTab { .. });
+        let previous_tab = self.state["tab"].clone();
         self.call(command);
         self.state = self.call(Command::Interaction);
+        if self.state["tab"] != previous_tab {
+            self.reset_shelf_search(ctx);
+        }
         if !reorder_only && !self.show_preloaded_tab(ctx) {
             self.refresh();
         }
@@ -933,6 +940,7 @@ impl Shelf {
             self.refresh();
         }
         self.reader_input(&ctx);
+        self.shelf_search_input(&ctx);
         self.emoji_ai_input(&ctx);
         self.emoji_ai_tick(&ctx);
         self.poll_preloaded_tab(&ctx);
@@ -1065,7 +1073,8 @@ impl Shelf {
                 .filter(|s| s.id == "shelf_search")
                 .cloned()
                 .collect();
-            if shortcuts_ui::take_action_with_editing(&ctx, &search_binding, false).is_some() {
+            let search_focused = ctx.memory(|m| m.has_focus(search_id));
+            if shortcuts_ui::take_modified_action(&ctx, &search_binding, search_focused).is_some() {
                 if self.emoji_ai.enabled {
                     self.emoji_ai_leave();
                     self.query.clear();
@@ -1098,10 +1107,10 @@ impl Shelf {
             && !self.pinned_ui.open
             && !self.tag_menu.open
             && !self.save
-            && self.pending_delete.is_empty()
-            && !ctx.memory(|m| m.has_focus(egui::Id::new("shelf-search")));
+            && self.pending_delete.is_empty();
         if tab_input_allowed && !self.sorting_input.is_open() {
-            if ctx.input_mut(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key {key:egui::Key::Tab,pressed:true,modifiers,..} if *modifiers == egui::Modifiers::NONE)) && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            let search_focused = ctx.memory(|m| m.has_focus(search_id));
+            if !search_focused && ctx.input_mut(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key {key:egui::Key::Tab,pressed:true,modifiers,..} if *modifiers == egui::Modifiers::NONE)) && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
                 self.pending_tab_action = Some("tab_toggle".into());
                 if let Some(id) = ctx.memory(|m| m.focused()) {
                     ctx.memory_mut(|m| m.surrender_focus(id));
@@ -1114,12 +1123,12 @@ impl Shelf {
                         s.id.starts_with("tab_position_")
                             || matches!(
                                 s.id.as_str(),
-                                "all" | "images" | "screenshots" | "downloads" | "text" | "links" | "tables" | "pods" | "tab_previous" | "tab_next"
+                                "all" | "images" | "screenshots" | "downloads" | "text" | "links" | "tables" | "pods" | "pages" | "files" | "desktop" | "translate" | "tab_previous" | "tab_next"
                             )
                     })
                     .cloned()
                     .collect();
-                if let Some(action) = shortcuts_ui::take_action_with_editing(&ctx, &tabs, false) {
+                if let Some(action) = shortcuts_ui::take_modified_action(&ctx, &tabs, search_focused) {
                     self.pending_tab_action = Some(action);
                 }
             }
@@ -1477,12 +1486,13 @@ impl Shelf {
                         );
                     }
                     if search.changed() {
-                        self.refresh();
+                        self.shelf_search_edited();
                         if self.notion_database_active() {
                             ctx.request_repaint();
                         }
                     }
                 }
+                self.record_shelf_search();
                 if self.api.is_some() {
                     let tabs = self.call(Command::Tabs);
                     let text_enabled = tabs["tabs"].as_array().is_some_and(|tabs| {
@@ -1803,6 +1813,12 @@ impl Shelf {
         self.state = self.call(Command::SetVisible {
             ids: visible.iter().filter_map(|e| e["id"].as_i64()).collect(),
         });
+        if let Some(serial) = self.state["selection_reset_serial"].as_u64()
+            && serial != self.selection_reset_serial
+        {
+            self.selection_reset_serial = serial;
+            self.scroll = true;
+        }
         let gallery = self.state["view"] == "gallery";
         let compact = gallery && matches!(self.state["tab"].as_str(), Some("pods" | "links"));
         if self.api.is_some() {
@@ -2241,6 +2257,7 @@ impl eframe::App for Shelf {
         }
         if self.activation_pending {
             if self.api.is_some() {
+                self.close_shelf_search(ctx);
                 self.consume_launch_folders();
                 let reply = self.call(Command::ActivateWindow);
                 if reply["activation_requested"] == true {
@@ -2291,6 +2308,29 @@ impl eframe::App for Shelf {
         }
         // Eframe invokes this before Context::run_ui, outside egui locks.
         self.finish_job();
+        if input.focused
+            && self.api.is_some()
+            && !self.modal_owns_input()
+            && ctx.memory(|memory| memory.has_focus(egui::Id::new("shelf-search")))
+        {
+            let mut escape = false;
+            input.events.retain(|event| {
+                let matched = matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                        ..
+                    }
+                );
+                escape |= matched;
+                !matched
+            });
+            if escape {
+                self.close_shelf_search(ctx);
+            }
+        }
         self.perform_native_drag(ctx, input);
         let starts_sort=!self.modal_owns_input() && !ctx.egui_wants_keyboard_input() && input.events.iter().any(|e|matches!(e,
             egui::Event::Key{key,physical_key,pressed:true,modifiers,..}
@@ -2468,6 +2508,8 @@ fn main() -> eframe::Result {
         shelf_click: None,
         shelf_double_click_delay: shelf_view::double_click_delay(),
         navigation_input: navigation_input::State::default(),
+        shelf_search_input: shelf_search_input::State::default(),
+        selection_reset_serial: 0,
         overlay_ui: overlay_ui::State::default(),
         pods_ui: pods_ui::State::default(),
         emoji_ai: emoji_ai_ui::State::default(),
@@ -2910,6 +2952,8 @@ mod tests {
             shelf_click: None,
             shelf_double_click_delay: 0.5,
             navigation_input: navigation_input::State::default(),
+            shelf_search_input: shelf_search_input::State::default(),
+            selection_reset_serial: 0,
             overlay_ui: overlay_ui::State::default(),
             pods_ui: pods_ui::State::default(),
             emoji_ai: emoji_ai_ui::State::default(),
@@ -3399,6 +3443,37 @@ mod tests {
         }
     }
     #[test]
+    fn name_sort_replaces_selection_with_the_new_first_card() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = test_shelf(root.path());
+        app.state = app.call(Command::SetTab {
+            tab: katran::interaction::ShelfTab::Images,
+        });
+        let mut ids = Vec::new();
+        for (name, bytes) in [("alpha.png", vec![1]), ("zulu.png", vec![2])] {
+            let event = app.call(Command::IngestBytes {
+                name: name.into(),
+                bytes,
+                source: "test".into(),
+            });
+            ids.push(event["id"].as_i64().unwrap());
+        }
+        app.refresh();
+        app.state = app.call(Command::SetVisible { ids: ids.clone() });
+        app.state = app.call(Command::Select {
+            id: ids[1],
+            mode: SelectionMode::Replace,
+        });
+        let ctx = egui::Context::default();
+        ui_style::install(&ctx);
+        app.run("sort_name".into(), &ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render(ui));
+        output.textures_delta.clear();
+        assert_eq!(app.state["cursor"], ids[0]);
+        assert_eq!(app.state["selected"], serde_json::json!([ids[0]]));
+    }
+
+    #[test]
     fn comma_sort_routes_domain_action_and_preserves_text_and_settings() {
         let root = tempfile::tempdir().unwrap();
         let mut app = test_shelf(root.path());
@@ -3540,6 +3615,105 @@ mod tests {
         output.textures_delta.clear();
         assert_eq!(actions, vec![Some("copy".into()), None]);
     }
+    #[test]
+    fn search_motions_keep_typing_literal_and_recall_without_focus() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = test_shelf(root.path());
+        app.call(Command::SetTab {
+            tab: katran::interaction::ShelfTab::Images,
+        });
+        app.shortcuts = serde_json::from_value(app.call(Command::Shortcuts)).unwrap();
+        let ctx = egui::Context::default();
+        ui_style::install(&ctx);
+        let search = egui::Id::new("shelf-search");
+        let press = |app: &mut Shelf, events| {
+            let mut input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(app, &ctx, &mut input);
+            let mut output = ctx.run_ui(input, |ui| app.render(ui));
+            output.textures_delta.clear();
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let pair = |letter, text: &str| {
+            let release = |key| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![
+                key(egui::Key::Q, egui::Modifiers::NONE),
+                egui::Event::Text("q".into()),
+                release(egui::Key::Q),
+                key(letter, egui::Modifiers::NONE),
+                egui::Event::Text(text.into()),
+                release(letter),
+            ]
+        };
+        press(&mut app, pair(egui::Key::Q, "q"));
+        assert!(ctx.memory(|m| m.has_focus(search)));
+        assert!(app.query.is_empty());
+        press(&mut app, pair(egui::Key::W, "w"));
+        assert_eq!(app.query, "qw");
+        press(&mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(
+            app.call(Command::ShelfSearchHistory { query: None }),
+            serde_json::json!(["qw"])
+        );
+        press(
+            &mut app,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.query.is_empty());
+        assert!(!ctx.memory(|m| m.has_focus(search)));
+        app.call(Command::ShelfSearchHistory {
+            query: Some("latest".into()),
+        });
+        press(&mut app, pair(egui::Key::W, "w"));
+        assert_eq!(app.query, "latest");
+        assert!(!ctx.memory(|m| m.has_focus(search)));
+        press(&mut app, pair(egui::Key::W, "w"));
+        assert_eq!(app.query, "qw");
+        press(&mut app, pair(egui::Key::S, "s"));
+        assert_eq!(app.query, "latest");
+        press(&mut app, pair(egui::Key::Q, "q"));
+        assert!(ctx.memory(|m| m.has_focus(search)));
+        press(
+            &mut app,
+            vec![key(
+                egui::Key::ArrowRight,
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+            )],
+        );
+        assert_ne!(app.state["tab"], "images");
+        assert!(app.query.is_empty());
+        assert!(!ctx.memory(|m| m.has_focus(search)));
+        assert_eq!(
+            app.call(Command::ShelfSearchHistory { query: None }),
+            serde_json::json!([])
+        );
+        app.call(Command::SetTabEnabled {
+            tab: katran::interaction::ShelfTab::Pods,
+            enabled: true,
+        });
+        app.call(Command::SetTab {
+            tab: katran::interaction::ShelfTab::Pods,
+        });
+        app.call(Command::SetEmojiCatalogue { enabled: true });
+        press(&mut app, pair(egui::Key::E, "e"));
+        assert!(app.emoji_ai.enabled);
+        assert!(ctx.memory(|m| m.has_focus(search)));
+    }
+
     #[test]
     fn ctrl_t_toggles_shelf_search_focus_without_opening_tags() {
         let root = tempfile::tempdir().unwrap();
@@ -3807,7 +3981,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_digit_switches_pinned_without_retaining_selection() {
+    fn repeated_digit_switches_pins_and_selects_the_first_result() {
         let root = tempfile::tempdir().unwrap();
         let mut app = test_shelf(root.path());
         app.call(Command::SetTab {
@@ -3821,10 +3995,19 @@ mod tests {
             .as_i64()
             .unwrap();
         app.call(Command::TogglePins { ids: vec![id] });
+        let unpinned = app.call(Command::IngestBytes {
+            name: "unpinned.png".into(),
+            bytes: vec![2],
+            source: "test".into(),
+        })["id"]
+            .as_i64()
+            .unwrap();
         app.refresh();
-        app.call(Command::SetVisible { ids: vec![id] });
+        app.call(Command::SetVisible {
+            ids: vec![unpinned, id],
+        });
         app.state = app.call(Command::Select {
-            id,
+            id: unpinned,
             mode: SelectionMode::Replace,
         });
         let ctx = egui::Context::default();
@@ -3832,7 +4015,8 @@ mod tests {
         frame(&mut app, &ctx, egui::Key::Num1, egui::Modifiers::NONE);
         assert_eq!(app.state["tab"], "images");
         assert_eq!(app.state["pinned_only"], true);
-        assert!(app.state["selected"].as_array().unwrap().is_empty());
+        assert_eq!(app.state["selected"], serde_json::json!([id]));
+        assert_eq!(app.state["cursor"], id);
         assert!(app.events.iter().any(|item| item["id"] == id));
         // A second physical press follows key release; holding a key must not toggle repeatedly.
         let mut released = ctx.run_ui(
@@ -3851,6 +4035,7 @@ mod tests {
         released.textures_delta.clear();
         frame(&mut app, &ctx, egui::Key::Num1, egui::Modifiers::NONE);
         assert_eq!(app.state["pinned_only"], false);
+        assert_eq!(app.state["selected"], serde_json::json!([unpinned]));
     }
     #[cfg(windows)]
     #[test]

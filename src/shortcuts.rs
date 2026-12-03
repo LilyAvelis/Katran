@@ -8,7 +8,21 @@ pub struct ShortcutInfo {
     pub label: String,
     pub default_binding: Option<String>,
     pub binding: Option<String>,
+    #[serde(default)]
+    pub second_binding: Option<String>,
     pub rebindable: bool,
+}
+impl ShortcutInfo {
+    pub fn chords(&self) -> impl Iterator<Item = &str> {
+        self.binding
+            .iter()
+            .flat_map(|binding| binding.split(" / "))
+            .chain(
+                self.second_binding
+                    .as_deref()
+                    .filter(|binding| motion(binding).is_none()),
+            )
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct ShortcutError {
@@ -30,13 +44,32 @@ pub struct Shortcuts {
     #[serde(default)]
     version: u32,
     overrides: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    second_overrides: BTreeMap<String, Option<String>>,
 }
 impl Default for Shortcuts {
     fn default() -> Self {
         Self {
             version: 1,
             overrides: BTreeMap::new(),
+            second_overrides: BTreeMap::new(),
         }
+    }
+}
+const SECOND_DEFAULTS: &[(&str, &str)] = &[
+    ("shelf_search", "Q Q"),
+    ("search_with_ai", "Q E"),
+    ("search_history_back", "Q W"),
+    ("search_history_forward", "Q S"),
+];
+
+pub fn motion(binding: &str) -> Option<(char, char)> {
+    let bytes = binding.as_bytes();
+    match bytes {
+        [first @ b'A'..=b'Z', b' ', second @ b'A'..=b'Z'] => {
+            Some((char::from(*first), char::from(*second)))
+        }
+        _ => None,
     }
 }
 use crate::actions::DEFS as DEFAULTS;
@@ -182,6 +215,28 @@ impl Shortcuts {
     pub fn binding(&self, id: &str) -> String {
         avilon_actions::binding(&definitions(), &self.overrides, id).to_owned()
     }
+    fn second_binding(&self, id: &str) -> Option<String> {
+        if let Some(binding) = self.second_overrides.get(id) {
+            return binding.clone();
+        }
+        let (_, binding) = SECOND_DEFAULTS.iter().find(|(action, _)| *action == id)?;
+        // Existing custom assignments take precedence over a new default prefix.
+        let prefix = &binding[..1];
+        if self
+            .overrides
+            .values()
+            .flatten()
+            .any(|value| value.split(" / ").any(|chord| chord == prefix))
+            || self
+                .second_overrides
+                .values()
+                .flatten()
+                .any(|value| value == prefix || value == binding)
+        {
+            return None;
+        }
+        Some((*binding).into())
+    }
     pub fn catalogue(&self) -> Vec<ShortcutInfo> {
         DEFAULTS
             .iter()
@@ -191,6 +246,7 @@ impl Shortcuts {
                 default_binding: (!definition.default_binding.is_empty())
                     .then(|| definition.default_binding.into()),
                 binding: Some(self.binding(definition.id)).filter(|s| !s.is_empty()),
+                second_binding: self.second_binding(definition.id),
                 rebindable: definition.rebindable,
             })
             .collect()
@@ -218,6 +274,86 @@ impl Shortcuts {
         )?;
         let mut next = self.clone();
         next.overrides = overrides;
+        let binding = next.binding(id);
+        for (action, second) in &self.second_overrides {
+            if let Some(second) = second
+                && binding
+                    .split(" / ")
+                    .filter(|chord| !chord.is_empty())
+                    .any(|chord| {
+                        chord == second
+                            || motion(second)
+                                .is_some_and(|(first, _)| chord.as_bytes() == [first as u8])
+                    })
+            {
+                let label = DEFAULTS
+                    .iter()
+                    .find(|entry| entry.id == action)
+                    .map_or(action.as_str(), |entry| entry.label);
+                return Err(ShortcutError::new(
+                    "second_shortcut_conflict",
+                    format!("Shortcut conflicts with {label}"),
+                ));
+            }
+        }
+        self.save(root, next)
+    }
+    pub fn set_second(
+        &mut self,
+        root: &Path,
+        id: &str,
+        binding: Option<String>,
+    ) -> Result<Vec<ShortcutInfo>, ShortcutError> {
+        let definition = DEFAULTS
+            .iter()
+            .find(|entry| entry.id == id && entry.rebindable)
+            .ok_or_else(|| {
+                ShortcutError::new("reserved_shortcut", "This shortcut cannot be changed")
+            })?;
+        let binding = binding
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                let upper = value.trim().to_ascii_uppercase();
+                if motion(&upper).is_some() {
+                    Ok(upper)
+                } else {
+                    normalize(&value)
+                }
+            })
+            .transpose()?;
+        if let Some(binding) = &binding {
+            let prefix = motion(binding).map(|(first, _)| first.to_string());
+            if reserved(definition.id, binding) || binding.contains(" / ") {
+                return Err(ShortcutError::new(
+                    "reserved_shortcut",
+                    "Choose one shortcut or two letters",
+                ));
+            }
+            for entry in self.catalogue() {
+                let conflicts = |chord: &str| {
+                    chord == binding
+                        || prefix.as_deref() == Some(chord)
+                        || motion(chord)
+                            .is_some_and(|(first, _)| binding.as_bytes() == [first as u8])
+                };
+                if entry
+                    .binding
+                    .as_deref()
+                    .is_some_and(|value| value.split(" / ").any(&conflicts))
+                    || (entry.id != id && entry.second_binding.as_deref().is_some_and(conflicts))
+                {
+                    return Err(ShortcutError::new(
+                        "second_shortcut_conflict",
+                        format!("Shortcut conflicts with {}", entry.label),
+                    ));
+                }
+            }
+        }
+        let mut next = self.clone();
+        next.second_overrides.insert(id.into(), binding);
+        self.save(root, next)
+    }
+    fn save(&mut self, root: &Path, next: Self) -> Result<Vec<ShortcutInfo>, ShortcutError> {
         let bytes =
             serde_json::to_vec_pretty(&next).map_err(|e| ShortcutError::new("storage_error", e))?;
         let staging = root.join("shortcuts.json.tmp");
@@ -245,6 +381,30 @@ impl std::error::Error for ShortcutError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn second_slot_persists_without_replacing_primary_and_reserves_custom_prefix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut shortcuts = Shortcuts::default();
+        assert_eq!(
+            shortcuts.second_binding("shelf_search").as_deref(),
+            Some("Q Q")
+        );
+        shortcuts
+            .set_second(root.path(), "shelf_search", Some("x x".into()))
+            .unwrap();
+        assert_eq!(shortcuts.binding("shelf_search"), "Ctrl T");
+        assert!(
+            shortcuts
+                .set(root.path(), "save", Some("X".into()), true, false)
+                .is_err()
+        );
+        let shortcuts = Shortcuts::load(root.path()).unwrap();
+        assert_eq!(
+            shortcuts.second_binding("shelf_search").as_deref(),
+            Some("X X")
+        );
+        assert_eq!(shortcuts.binding("shelf_search"), "Ctrl T");
+    }
     #[test]
     fn new_folder_defaults_preserve_existing_user_bindings() {
         let root = tempfile::tempdir().unwrap();

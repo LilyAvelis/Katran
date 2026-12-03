@@ -59,6 +59,9 @@ impl Service {
             }
             let result = desktop_pins::toggle(&self.db, &ids)?;
             self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
+            if result.iter().any(|item| item.error.is_none()) {
+                self.interaction.reselect_after_transform();
+            }
             return Ok(json!({"items":result}));
         }
         if ids.iter().any(|id| *id < 0) {
@@ -69,6 +72,9 @@ impl Service {
         }
         let result = pinned::toggle_pins(&self.db, &ids)?;
         self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
+        if result.iter().any(|item| item.error.is_none()) {
+            self.interaction.reselect_after_transform();
+        }
         Ok(json!({"items":result}))
     }
     pub(crate) fn pinned_tags(&self) -> Result<Value> {

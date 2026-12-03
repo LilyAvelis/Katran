@@ -10,11 +10,18 @@ pub fn apply(api: &mut katran::Service, editor: &mut Editor, intent: Intent) -> 
             let r = api.execute(katran::Request {
                 api_version: 1,
                 request_id: "shortcut-editor".into(),
-                command: katran::Command::SetShortcut {
-                    id: editor.id.clone(),
-                    binding: Some(binding.clone()),
-                    replace,
-                    reset: false,
+                command: if editor.second {
+                    katran::Command::SetSecondShortcut {
+                        id: editor.id.clone(),
+                        binding: Some(binding.clone()),
+                    }
+                } else {
+                    katran::Command::SetShortcut {
+                        id: editor.id.clone(),
+                        binding: Some(binding.clone()),
+                        replace,
+                        reset: false,
+                    }
                 },
             });
             if r["ok"] == true {
@@ -43,6 +50,7 @@ pub struct Editor {
     pub id: String,
     pub label: String,
     pub current_binding: String,
+    pub second: bool,
     binding: Option<String>,
     error: Option<String>,
     replaceable: bool,
@@ -54,6 +62,10 @@ pub struct Editor {
     alt_armed: bool,
 }
 impl Editor {
+    pub fn second(mut self) -> Self {
+        self.second = true;
+        self
+    }
     pub fn with_confirmation(mut self) -> Self {
         self.confirm_pending = true;
         self
@@ -126,6 +138,9 @@ impl Editor {
         }
     }
     pub fn input(&mut self, ctx: &egui::Context) -> Option<Intent> {
+        if self.second {
+            return self.second_input(ctx);
+        }
         ctx.input_mut(|input| {
             if !input.focused {
                 self.held_modifiers = [false; 8];
@@ -237,6 +252,52 @@ impl Editor {
                 binding: chord(key, m),
                 replace: false,
             })
+        })
+    }
+    fn second_input(&mut self, ctx: &egui::Context) -> Option<Intent> {
+        ctx.input_mut(|input| {
+            let mut action = None;
+            if input.focused {
+                for event in &input.events {
+                    let egui::Event::Key {
+                        key,
+                        physical_key,
+                        modifiers,
+                        pressed: true,
+                        repeat: false,
+                    } = event
+                    else {
+                        continue;
+                    };
+                    let key = physical_key.unwrap_or(*key);
+                    if modifier_index(key).is_some() {
+                        continue;
+                    }
+                    if *modifiers == egui::Modifiers::NONE {
+                        if key == Key::Escape {
+                            action = Some(Intent::Cancel);
+                            break;
+                        }
+                        if key == Key::Enter && self.pending_binding.is_some() {
+                            action = self.confirm_pending();
+                            break;
+                        }
+                    }
+                    if key == Key::Backspace && *modifiers == egui::Modifiers::CTRL {
+                        action = self.choice(2);
+                        break;
+                    }
+                    let next = chord(key, *modifiers);
+                    let first = self.pending_binding.as_deref().filter(|s| is_letter(s));
+                    self.pending_binding = Some(match first {
+                        Some(first) if is_letter(&next) => format!("{first} {next}"),
+                        _ => next,
+                    });
+                    self.error = None;
+                }
+            }
+            discard(input);
+            action
         })
     }
     fn confirm_pending(&self) -> Option<Intent> {
@@ -385,6 +446,9 @@ impl Editor {
         ));
         choice.and_then(|c| self.choice(c))
     }
+}
+fn is_letter(key: &str) -> bool {
+    matches!(key.as_bytes(), [b'A'..=b'Z'])
 }
 
 pub fn binding_button(
@@ -755,15 +819,26 @@ pub fn take_action_with_editing(
     catalogue: &[ShortcutInfo],
     editing: bool,
 ) -> Option<String> {
+    take_action_matching(ctx, catalogue, editing, false)
+}
+pub fn take_modified_action(
+    ctx: &egui::Context,
+    catalogue: &[ShortcutInfo],
+    modified_only: bool,
+) -> Option<String> {
+    take_action_matching(ctx, catalogue, false, modified_only)
+}
+fn take_action_matching(
+    ctx: &egui::Context,
+    catalogue: &[ShortcutInfo],
+    editing: bool,
+    modified_only: bool,
+) -> Option<String> {
     ctx.input_mut(|i| {
         let found = i.events.iter().find_map(|e| match e {
-            egui::Event::Copy if !editing => catalogue
+            egui::Event::Copy if !editing && !modified_only => catalogue
                 .iter()
-                .find(|a| {
-                    a.binding
-                        .as_deref()
-                        .is_some_and(|b| b.split(" / ").any(|c| c == "Ctrl C"))
-                })
+                .find(|a| a.chords().any(|chord| chord == "Ctrl C"))
                 .map(|a| a.id.clone()),
             egui::Event::Key {
                 key,
@@ -772,7 +847,9 @@ pub fn take_action_with_editing(
                 modifiers,
                 physical_key,
                 ..
-            } if !editing || (modifiers.ctrl && matches!(key, Key::K | Key::Comma)) => {
+            } if (!modified_only || modifiers.ctrl || modifiers.alt || modifiers.mac_cmd)
+                && (!editing || (modifiers.ctrl && matches!(key, Key::K | Key::Comma))) =>
+            {
                 let physical = physical_key.unwrap_or(*key);
                 let key = if modifiers.is_none()
                     && matches!(
@@ -795,11 +872,7 @@ pub fn take_action_with_editing(
                 let current = normalize(&chord(key, *modifiers)).ok()?;
                 catalogue
                     .iter()
-                    .find(|a| {
-                        a.binding
-                            .as_deref()
-                            .is_some_and(|b| b.split(" / ").any(|s| s == current))
-                    })
+                    .find(|a| a.chords().any(|chord| chord == current))
                     .map(|a| a.id.clone())
             }
             _ => None,

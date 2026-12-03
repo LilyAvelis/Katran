@@ -62,6 +62,9 @@ pub struct Interaction {
     pub preview_view: crate::preview_view::State,
     pub table_view: crate::table_view::State,
     anchor: Option<i64>,
+    #[serde(skip)]
+    reselect_top: bool,
+    pub selection_reset_serial: u64,
 }
 impl Interaction {
     pub fn set_tab(&mut self, tab: ShelfTab) {
@@ -101,6 +104,7 @@ impl Interaction {
         self.selected.clear();
         self.cursor = None;
         self.anchor = None;
+        self.reselect_top = false;
         self.set_preview(None);
     }
     pub fn select_position(&mut self, tab: ShelfTab) {
@@ -118,6 +122,14 @@ impl Interaction {
         self.pinned_only = pinned_only;
         self.tag_filter = tag_filter;
         self.tag_slot_filter = tag_slot_filter;
+        self.reselect_after_transform();
+    }
+    pub(crate) fn reselect_after_transform(&mut self) {
+        self.visible.clear();
+        self.cursor = None;
+        self.clear_selection();
+        self.set_preview(None);
+        self.reselect_top = true;
     }
     pub fn toggle_tab(&mut self) {
         self.set_tab(if self.tab == ShelfTab::All {
@@ -134,6 +146,15 @@ impl Interaction {
         self.preview = id;
     }
     pub fn visible(&mut self, ids: Vec<i64>) {
+        if self.reselect_top
+            && let Some(&first) = ids.first()
+        {
+            self.visible = ids;
+            self.select(first, SelectionMode::Replace);
+            self.reselect_top = false;
+            self.selection_reset_serial = self.selection_reset_serial.wrapping_add(1);
+            return;
+        }
         if ids == self.visible {
             return;
         }

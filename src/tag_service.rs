@@ -52,6 +52,7 @@ impl Service {
         self.interaction.reset_context();
         self.interaction.pinned_only = pinned_only;
         self.interaction.tag_slot_filter = next;
+        self.interaction.reselect_after_transform();
         Ok(json!(self.interaction))
     }
 
@@ -193,6 +194,7 @@ impl Service {
             self.interaction.tag_filter = tag_filter;
             self.interaction.tag_slot_filter = filter;
             self.interaction.browse_query = browse_query;
+            self.interaction.reselect_after_transform();
         } else {
             self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
         }
@@ -234,6 +236,7 @@ impl Service {
             .any(|item| item.outcome == tag_slots::Outcome::Applied)
         {
             self.interaction.view_generation = self.interaction.view_generation.wrapping_add(1);
+            self.interaction.reselect_after_transform();
         }
         Ok(json!({"items":items,"slot":slot,"atomic":false}))
     }

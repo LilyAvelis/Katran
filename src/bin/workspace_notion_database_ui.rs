@@ -1027,6 +1027,7 @@ impl Shelf {
                     reverse
                 };
             }
+            self.state = self.call(Command::ReselectFirstVisible);
             self.refresh_notion_database();
             self.actions = false;
             ctx.request_repaint();
@@ -1039,6 +1040,7 @@ impl Shelf {
                     database.sort = Sort::Source;
                     database.descending = false;
                 }
+                self.state = self.call(Command::ReselectFirstVisible);
                 self.refresh_notion_database();
             }
             "preview" | "quicklook" => self.state = self.call(Command::TogglePreview),

@@ -231,6 +231,7 @@ impl RotatingWriter {
 /// Summarizes commands without serializing image bytes, including nested ingestion.
 pub fn summarize_command(command: &crate::Command) -> Value {
     match command {
+        crate::Command::ShelfSearchHistory { .. } => json!({"type":"shelf_search_history"}),
         crate::Command::SearchNotionPages { .. } => json!({"type":"search_notion_pages"}),
         crate::Command::SearchNotionDatabases { .. } => json!({"type":"search_notion_databases"}),
         crate::Command::QueryNotionDatabase { .. } => json!({"type":"query_notion_database"}),
@@ -305,6 +306,7 @@ pub(crate) fn hot_command(command: &crate::Command) -> Option<&'static str> {
         Tabs => "tabs",
         Shortcuts => "shortcuts",
         SetVisible { .. } => "set_visible",
+        ReselectFirstVisible => "reselect_first_visible",
         Status => "status",
         PollSources { .. } => "poll_sources",
         SourceStatus => "source_status",

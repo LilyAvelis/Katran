@@ -199,7 +199,7 @@ impl Shelf {
         self.pods_ui.category_open = false;
         self.save = false;
         self.pending_delete.clear();
-        self.query.clear();
+        self.reset_shelf_search(ctx);
         self.state = self.call(Command::Interaction);
         self.refresh();
         #[cfg(all(windows, not(test)))]

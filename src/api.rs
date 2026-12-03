@@ -709,6 +709,14 @@ pub enum Command {
         confirmed: bool,
     },
     Shortcuts,
+    ReselectFirstVisible,
+    ShelfSearchHistory {
+        query: Option<String>,
+    },
+    SetSecondShortcut {
+        id: String,
+        binding: Option<String>,
+    },
     SetShortcut {
         id: String,
         binding: Option<String>,

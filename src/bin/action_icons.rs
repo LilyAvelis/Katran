@@ -45,6 +45,8 @@ pub fn icon(id: &str) -> Lucide {
         "pinned_move_up" => Lucide::ArrowUp,
         "pinned_move_down" => Lucide::ArrowDown,
         "shelf_search" => Lucide::Search,
+        "search_history_back" => Lucide::ArrowLeft,
+        "search_history_forward" => Lucide::ArrowRight,
         "tab_toggle" | "tab_previous" | "tab_next" => Lucide::ArrowLeftRight,
         "cleanup" => Lucide::Trash2,
         id if id.starts_with("tab_position_") => Lucide::PanelsTopLeft,

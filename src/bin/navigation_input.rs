@@ -7,6 +7,9 @@ pub(super) struct State {
     search_at_loss: bool,
 }
 impl State {
+    pub(super) fn clear_search_focus(&mut self) {
+        self.search_at_loss = false;
+    }
     pub(super) fn intercept(&mut self, ctx: &Context, input: &mut RawInput, modal: bool) -> bool {
         let search = egui::Id::new("shelf-search");
         let focused = input.focused;

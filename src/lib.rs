@@ -75,6 +75,7 @@ mod pinned_open;
 pub mod pinned_order;
 pub mod safe_recycle;
 pub mod screenshot_identity;
+mod search_history;
 pub mod settings;
 pub mod sharex;
 mod shelf_tabs;
@@ -1192,6 +1193,7 @@ impl Service {
                 self.interaction.reset_context();
                 self.interaction.pinned_only = true;
                 self.interaction.tag_filter = next;
+                self.interaction.reselect_after_transform();
                 Ok(serde_json::json!(self.interaction))
             }
             Command::ListTagSlots => self.list_tag_slots(),
@@ -1563,7 +1565,11 @@ impl Service {
                     .get_mut(&self.interaction.tab)
                     .expect("tab preferences initialized")
                     .sort = settings.sort;
+                let changed = self.interaction.sort != settings.sort;
                 self.dispatch(Command::SetSettings { settings })?;
+                if changed {
+                    self.interaction.reselect_after_transform();
+                }
                 Ok(serde_json::json!(self.interaction))
             }
             Command::MovePinned { id, direction } => {
@@ -1853,6 +1859,16 @@ impl Service {
                 Ok(serde_json::json!(result))
             }
             Command::Shortcuts => Ok(serde_json::json!(self.shortcuts.catalogue())),
+            Command::ShelfSearchHistory { query } => Ok(serde_json::json!(search_history::update(
+                &self.root,
+                self.interaction.tab,
+                query
+            )?)),
+            Command::SetSecondShortcut { id, binding } => self
+                .shortcuts
+                .set_second(&self.root, &id, binding)
+                .map(|items| serde_json::json!(items))
+                .map_err(|e| ApiError::new(&e.code, e.message)),
             Command::SetShortcut {
                 id,
                 binding,
@@ -2016,6 +2032,10 @@ impl Service {
                 Ok(serde_json::json!({"events":events,"next_cursor":cursor}))
             }
             Command::Interaction => Ok(serde_json::json!(self.interaction)),
+            Command::ReselectFirstVisible => {
+                self.interaction.reselect_after_transform();
+                Ok(serde_json::json!(self.interaction))
+            }
             Command::SetVisible { ids } => {
                 self.interaction.visible(ids);
                 Ok(serde_json::json!(self.interaction))

@@ -38,6 +38,9 @@ impl Shelf {
         }
     }
     pub(super) fn apply_window_visibility(&mut self, ctx: &egui::Context, visible: bool) {
+        if visible {
+            self.close_shelf_search(ctx);
+        }
         self.video_visible = visible;
         let leaving_fullscreen = !visible && self.exit_collection_fullscreen(ctx);
         if !visible {
@@ -158,7 +161,20 @@ impl Shelf {
             && self.pending_delete.is_empty()
             && self.shortcut_editor.is_none()
             && !ctx.egui_wants_keyboard_input()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            && ctx.input_mut(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Escape,
+                            modifiers: egui::Modifiers::NONE,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }) && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            })
         {
             self.close_or_hide(ctx);
         }
@@ -286,6 +302,7 @@ impl Shelf {
                         serde_json::from_value(reply["previous"].clone()),
                         serde_json::from_value(reply["work_area"].clone()),
                     ) {
+                        self.close_shelf_search(ctx);
                         match katran::overlay_windows::summon_window(
                             self.native_window,
                             target,

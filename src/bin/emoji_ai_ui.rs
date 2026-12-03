@@ -70,7 +70,7 @@ impl Shelf {
             .filter(|shortcut| shortcut.id == "search_with_ai")
             .cloned()
             .collect();
-        if shortcuts_ui::take_action_with_editing(ctx, &binding, false).is_none() {
+        if shortcuts_ui::take_modified_action(ctx, &binding, focused == Some(search_id)).is_none() {
             return;
         }
         self.emoji_ai_toggle(ctx);
