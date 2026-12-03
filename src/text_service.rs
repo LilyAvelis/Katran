@@ -1,5 +1,60 @@
 use crate::{ApiError, Result, SelectionRef, Service};
 use serde_json::{Value, json};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Command;
+
+    #[test]
+    fn selected_page_publishes_markdown_as_text() {
+        const MARKDOWN: &str = "# Привет\n\n**Содержимое страницы**\n";
+
+        struct Sink;
+        impl crate::text_fragments::ClipboardSink for Sink {
+            fn write(&self, text: &str) -> Result<u32> {
+                assert_eq!(text, MARKDOWN);
+                Ok(42)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut service = Service::open(root.path(), 10000).unwrap();
+        service.set_text_clipboard_sink(Box::new(Sink));
+        let vault = crate::pages::vault(root.path()).unwrap();
+        std::fs::write(vault.join("Page.md"), MARKDOWN).unwrap();
+        service.interaction.tab = crate::interaction::ShelfTab::Pages;
+        let page = service.browse_pages("", 10, None).unwrap();
+        service.interaction.cursor = page["events"][0]["id"].as_i64();
+        assert!(service.interaction.cursor.is_some());
+
+        let copy = service.dispatch(Command::CopySelectedObjects).unwrap();
+        assert_eq!(copy["clipboard_sequence"], 42);
+        assert_eq!(copy["text_copied"], true);
+
+        // Enter uses this same background copy before its previous-window lease.
+        let job = service.begin_job(Command::CopySelectedObjects).unwrap();
+        let id = crate::domain_jobs::JobId(job["job_id"].as_u64().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = service.poll_job(id).unwrap();
+            if status["state"] == "succeeded" {
+                assert_eq!(status["result"]["clipboard_sequence"], 42);
+                assert_eq!(status["result"]["text_copied"], true);
+                break;
+            }
+            assert!(
+                matches!(
+                    status["state"].as_str(),
+                    Some("queued" | "running" | "ready")
+                ),
+                "{status}"
+            );
+            assert!(std::time::Instant::now() < deadline, "Copy job timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
 impl Service {
     pub(crate) fn copy_notion_page_links(
         &mut self,
@@ -85,7 +140,6 @@ impl Service {
     }
 
     pub(crate) fn get_document_text(&self, id: i64) -> Result<Value> {
-        use std::io::Read;
         let event = self.get(id)?;
         if event.kind == crate::EventKind::TextFragment {
             return self.get_text(id);
@@ -94,26 +148,7 @@ impl Service {
             let url = crate::link_fragments::read_event(&event)?;
             return Ok(json!({"id":id,"revision":event.revision,"title":url,"text":url}));
         }
-        if !crate::file_types::is_markdown(std::path::Path::new(&event.name)) {
-            return Err(ApiError::new(
-                "not_text",
-                "This file is not a Markdown document",
-            ));
-        }
-        crate::open_file::validate(&event)?;
-        let mut bytes = Vec::new();
-        std::fs::File::open(&event.path)?
-            .take((crate::text_fragments::MAX_TEXT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > crate::text_fragments::MAX_TEXT_BYTES {
-            return Err(ApiError::new(
-                "text_too_large",
-                "Markdown preview supports up to 1 MiB",
-            ));
-        }
-        let text = String::from_utf8(bytes)
-            .map_err(|_| ApiError::new("invalid_text", "Markdown must be UTF-8"))?;
-        crate::open_file::validate(&event)?;
+        let text = crate::text_fragments::read_markdown_event(&event)?;
         Ok(
             json!({"id":id,"revision":event.revision,"title":crate::text_fragments::title(&text),"text":text}),
         )
@@ -164,7 +199,8 @@ impl Service {
             if event.revision != item.revision {
                 return Err(ApiError::new("stale_selection", "Selected content changed"));
             }
-            all &= event.kind == crate::EventKind::TextFragment;
+            all &= event.kind == crate::EventKind::TextFragment
+                || crate::pages::is_markdown_event(&event);
         }
         Ok(all)
     }

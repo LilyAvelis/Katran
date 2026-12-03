@@ -136,6 +136,30 @@ pub(crate) fn read_text_event(event: &Event) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| ApiError::new("invalid_text", "Stored text is not UTF-8"))
 }
 
+pub(crate) fn read_markdown_event(event: &Event) -> Result<String> {
+    if !crate::file_types::is_markdown(std::path::Path::new(&event.name)) {
+        return Err(ApiError::new(
+            "not_text",
+            "This file is not a Markdown document",
+        ));
+    }
+    crate::open_file::validate(event)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&event.path)?
+        .take((MAX_TEXT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::new(
+            "text_too_large",
+            "Markdown text exceeds 1 MiB",
+        ));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| ApiError::new("invalid_text", "Markdown must be UTF-8"))?;
+    crate::open_file::validate(event)?;
+    Ok(text)
+}
+
 pub(crate) fn merge_snapshot(
     items: Vec<(SelectionRef, Result<Event>)>,
     separator: &str,
@@ -179,6 +203,8 @@ pub(crate) fn merge_snapshot_kind(
             }
             if links {
                 crate::link_fragments::read_event(&event)
+            } else if crate::pages::is_markdown_event(&event) {
+                read_markdown_event(&event)
             } else {
                 read_text_event(&event)
             }

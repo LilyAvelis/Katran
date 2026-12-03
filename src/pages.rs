@@ -20,6 +20,10 @@ pub(crate) fn is_id(id: i64) -> bool {
     (ID_BASE - (1 << 40)..ID_BASE).contains(&id)
 }
 
+pub(crate) fn is_markdown_event(event: &Event) -> bool {
+    is_id(event.id) && file_types::is_markdown(&event.path)
+}
+
 pub(crate) fn is_document(path: &Path) -> bool {
     file_types::is_markdown(path)
         || path
