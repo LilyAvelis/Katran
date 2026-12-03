@@ -230,3 +230,23 @@ impl Shelf {
         self.refresh();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_actions_recall_query_and_restore_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let mut shelf = crate::tests::test_shelf(root.path());
+        let ctx = Context::default();
+        shelf.call(Command::ShelfSearchHistory {
+            query: Some("saved query".into()),
+        });
+        shelf.query = "draft".into();
+        shelf.run("search_history_back".into(), &ctx);
+        assert_eq!(shelf.query, "saved query");
+        shelf.run("search_history_forward".into(), &ctx);
+        assert_eq!(shelf.query, "draft");
+    }
+}

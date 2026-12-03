@@ -131,6 +131,10 @@ impl Interaction {
         self.set_preview(None);
         self.reselect_top = true;
     }
+    pub(crate) fn reselect_after_metadata_edit(&mut self) {
+        // Keep the playback context until the shelf supplies the updated rows.
+        self.reselect_top = true;
+    }
     pub fn toggle_tab(&mut self) {
         self.set_tab(if self.tab == ShelfTab::All {
             self.last_tab
@@ -146,13 +150,18 @@ impl Interaction {
         self.preview = id;
     }
     pub fn visible(&mut self, ids: Vec<i64>) {
-        if self.reselect_top
-            && let Some(&first) = ids.first()
-        {
-            self.visible = ids;
-            self.select(first, SelectionMode::Replace);
-            self.reselect_top = false;
-            self.selection_reset_serial = self.selection_reset_serial.wrapping_add(1);
+        if self.reselect_top {
+            if let Some(&first) = ids.first() {
+                if self.preview.is_some_and(|id| id != first) {
+                    self.set_preview(None);
+                }
+                self.visible = ids;
+                self.select(first, SelectionMode::Replace);
+                self.reselect_top = false;
+                self.selection_reset_serial = self.selection_reset_serial.wrapping_add(1);
+            } else {
+                self.reselect_after_transform();
+            }
             return;
         }
         if ids == self.visible {
