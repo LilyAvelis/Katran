@@ -1,0 +1,25 @@
+name: Diagnose Windows log rotation
+on:
+  push:
+    branches: [diagnose/rotation-446]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/build
+          key: windows-2022-x64-rust-1.95.0-ui-clipboard-events-debug-${{ hashFiles('Cargo.lock') }}-f3791890de5d4ea2f6bf42b6816eada18ceb702c
+      - name: Isolated rotation test
+        run: cargo +1.95.0 test --locked --lib --features ui,clipboard-events --target-dir target/build diagnostics::tests::rotation_is_bounded_and_json_lines_are_complete -- --exact --nocapture
+      - name: Parallel library tests
+        run: cargo +1.95.0 test --locked --lib --features ui,clipboard-events --target-dir target/build

@@ -68,7 +68,7 @@ impl Logger {
                             }
                         }
                         Message::Flush(reply) => {
-                            let _ = reply.send(writer.flush().is_ok());
+                            let _ = reply.send(trace_io("barrier flush", writer.flush()).is_ok());
                         }
                     }
                 }
@@ -118,8 +118,19 @@ impl Logger {
     /// Explicit blocking barrier for tests or orderly CLI teardown; never use in UI input handling.
     pub fn flush(&self, timeout: Duration) -> bool {
         let (sender, receiver) = mpsc::channel();
-        self.inner.sender.try_send(Message::Flush(sender)).is_ok()
-            && receiver.recv_timeout(timeout).unwrap_or(false)
+        if let Err(_error) = self.inner.sender.try_send(Message::Flush(sender)) {
+            #[cfg(test)]
+            eprintln!("diagnostics flush enqueue: {_error}");
+            return false;
+        }
+        match receiver.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(_error) => {
+                #[cfg(test)]
+                eprintln!("diagnostics flush reply: {_error:?}; {:?}", self.status());
+                false
+            }
+        }
     }
 }
 fn sanitize_value(value: &mut Value) {
@@ -168,6 +179,17 @@ fn wall_ms() -> u64 {
         .as_millis()
         .min(u64::MAX as u128) as u64
 }
+fn trace_io<T>(_operation: &str, result: io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    if let Err(error) = &result {
+        eprintln!(
+            "diagnostics {_operation}: {error}; os={:?}",
+            error.raw_os_error()
+        );
+    }
+    result
+}
+
 struct RotatingWriter {
     directory: PathBuf,
     file: Option<File>,
@@ -196,33 +218,45 @@ impl RotatingWriter {
     }
     fn write_record(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.size + bytes.len() as u64 > self.limit {
-            self.flush()?;
+            trace_io("rotation flush", self.flush())?;
             // Close before renaming on Windows.
             drop(self.file.take());
             let oldest = self.directory.join("events.3.jsonl");
             if oldest.exists() {
-                fs::remove_file(oldest)?;
+                trace_io("remove events.3", fs::remove_file(oldest))?;
             }
             for index in (1..=2).rev() {
                 let source = self.directory.join(format!("events.{index}.jsonl"));
                 if source.exists() {
-                    fs::rename(
-                        source,
-                        self.directory.join(format!("events.{}.jsonl", index + 1)),
+                    trace_io(
+                        &format!("rename events.{index}"),
+                        fs::rename(
+                            source,
+                            self.directory.join(format!("events.{}.jsonl", index + 1)),
+                        ),
                     )?;
                 }
             }
             let current = self.directory.join("events.jsonl");
             if current.exists() {
-                fs::rename(&current, self.directory.join("events.1.jsonl"))?;
+                trace_io(
+                    "rename current",
+                    fs::rename(&current, self.directory.join("events.1.jsonl")),
+                )?;
             }
-            self.file = Some(OpenOptions::new().create(true).append(true).open(current)?);
+            self.file = Some(trace_io(
+                "open current",
+                OpenOptions::new().create(true).append(true).open(current),
+            )?);
             self.size = 0;
         }
-        self.file
-            .as_mut()
-            .ok_or_else(|| io::Error::other("diagnostic file unavailable"))?
-            .write_all(bytes)?;
+        trace_io(
+            "write record",
+            self.file
+                .as_mut()
+                .ok_or_else(|| io::Error::other("diagnostic file unavailable"))?
+                .write_all(bytes),
+        )?;
         self.size += bytes.len() as u64;
         Ok(())
     }
