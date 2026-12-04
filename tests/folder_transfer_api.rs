@@ -1,8 +1,7 @@
+#[cfg(windows)]
+use crate::source_api;
 use katran::{Command, Request, SelectionRef, Service};
 use serde_json::Value;
-#[cfg(windows)]
-#[path = "common/source_api.rs"]
-mod source_api;
 
 fn call(api: &mut Service, command: Command) -> Value {
     let response = api.execute(Request {

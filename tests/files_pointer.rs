@@ -1,7 +1,7 @@
 #[path = "../src/files_pointer.rs"]
-mod files_pointer;
+mod pointer;
 
-use files_pointer::prepare_pointer;
+use pointer::prepare_pointer;
 use std::fs;
 
 #[test]

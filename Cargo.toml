@@ -3,6 +3,7 @@ name = "katran"
 version = "4.4.6"
 edition = "2024"
 autobins = false
+autotests = false
 
 [[bin]]
 name = "katran"
@@ -71,6 +72,34 @@ required-features = ["ui"]
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+
+[[test]]
+name = "shelf_tests"
+path = "tests/suites/shelf_tests.rs"
+
+[[test]]
+name = "file_tests"
+path = "tests/suites/file_tests.rs"
+
+[[test]]
+name = "media_tests"
+path = "tests/suites/media_tests.rs"
+
+[[test]]
+name = "host_tests"
+path = "tests/suites/host_tests.rs"
+
+[[test]]
+name = "emoji_ai_missing_api"
+path = "tests/emoji_ai_missing_api.rs"
+
+[[test]]
+name = "quicklook_bridge"
+path = "tests/quicklook_bridge.rs"
+
+[[test]]
+name = "latency"
+path = "tests/latency.rs"
 
 [build-dependencies]
 embed-resource = "=3.0.12"

@@ -1,5 +1,4 @@
-#[path = "common/source_api.rs"]
-mod source_api;
+use crate::source_api;
 use katran::{Command, Request, Service, interaction::ShelfTab, origin::Origin};
 fn call(api: &mut Service, command: Command) -> serde_json::Value {
     let response = api.execute(Request {

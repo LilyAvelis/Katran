@@ -8,8 +8,23 @@ fn call(s: &mut Service, c: Command) -> serde_json::Value {
 }
 #[test]
 fn settings_persist_validate_and_do_not_delete_cache() {
+    let old: Settings = serde_json::from_str("{}").unwrap();
+    assert!(old.capture_on_start);
+    assert!(!old.search_keyboard_only);
+    assert!(!old.link_favicons_online);
+    assert!(!old.video_gpu_acceleration);
+    assert!(
+        serde_json::to_value(&old)
+            .unwrap()
+            .get("video_gpu_acceleration")
+            .is_none()
+    );
     let root = tempfile::tempdir().unwrap();
     let mut api = Service::open(root.path(), 100).unwrap();
+    let defaults: Settings =
+        serde_json::from_value(call(&mut api, Command::GetSettings)["result"].clone()).unwrap();
+    assert!(defaults.capture_on_start);
+    assert!(!defaults.video_gpu_acceleration);
     let settings = Settings {
         language: katran::settings::Language::English,
         translation_target: Default::default(),
@@ -41,7 +56,7 @@ fn settings_persist_validate_and_do_not_delete_cache() {
         search_keyboard_only: true,
         link_favicons_online: true,
         folder_ai_gpu: false,
-        video_gpu_acceleration: false,
+        video_gpu_acceleration: true,
         sharex_folder: None,
         downloads_folder: None,
         downloads_enabled: true,
@@ -57,22 +72,16 @@ fn settings_persist_validate_and_do_not_delete_cache() {
     );
     drop(api);
     let mut api = Service::open(root.path(), 100).unwrap();
-    assert_eq!(
-        call(&mut api, Command::GetSettings)["result"]["card_width"],
-        280.0
-    );
+    let saved = call(&mut api, Command::GetSettings);
+    assert_eq!(saved["result"]["card_width"], 280.0);
     assert_eq!(
         call(&mut api, Command::Interaction)["result"]["view"],
         "list"
     );
-    assert_eq!(
-        call(&mut api, Command::GetSettings)["result"]["search_keyboard_only"],
-        true
-    );
-    assert_eq!(
-        call(&mut api, Command::GetSettings)["result"]["link_favicons_online"],
-        true
-    );
+    assert_eq!(saved["result"]["search_keyboard_only"], true);
+    assert_eq!(saved["result"]["link_favicons_online"], true);
+    assert_eq!(saved["result"]["capture_on_start"], false);
+    assert_eq!(saved["result"]["video_gpu_acceleration"], true);
     call(
         &mut api,
         Command::IngestBytes {
@@ -88,59 +97,4 @@ fn settings_persist_validate_and_do_not_delete_cache() {
         "invalid_settings"
     );
     assert_eq!(call(&mut api, Command::Status)["result"]["cached_bytes"], 2);
-}
-
-#[test]
-fn capture_defaults_on_and_explicit_pause_preference_survives() {
-    assert!(Settings::default().capture_on_start);
-    assert!(!Settings::default().search_keyboard_only);
-    assert!(!Settings::default().link_favicons_online);
-    let root = tempfile::tempdir().unwrap();
-    let mut api = Service::open(root.path(), 100).unwrap();
-    assert_eq!(
-        call(&mut api, Command::GetSettings)["result"]["capture_on_start"],
-        true
-    );
-    let settings = Settings {
-        capture_on_start: false,
-        ..Settings::default()
-    };
-    assert_eq!(
-        call(&mut api, Command::SetSettings { settings })["ok"],
-        true
-    );
-    drop(api);
-    let mut api = Service::open(root.path(), 100).unwrap();
-    assert_eq!(
-        call(&mut api, Command::GetSettings)["result"]["capture_on_start"],
-        false
-    );
-}
-
-#[test]
-fn video_gpu_defaults_off_and_persists_through_settings_api() {
-    let old: Settings = serde_json::from_str("{}").unwrap();
-    assert!(!old.video_gpu_acceleration);
-    assert!(
-        serde_json::to_value(&old)
-            .unwrap()
-            .get("video_gpu_acceleration")
-            .is_none()
-    );
-    let root = tempfile::tempdir().unwrap();
-    let mut service = Service::open(root.path(), 100).unwrap();
-    let mut settings: Settings =
-        serde_json::from_value(call(&mut service, Command::GetSettings)["result"].clone()).unwrap();
-    assert!(!settings.video_gpu_acceleration);
-    settings.video_gpu_acceleration = true;
-    assert_eq!(
-        call(&mut service, Command::SetSettings { settings })["ok"],
-        true
-    );
-    drop(service);
-    let mut service = Service::open(root.path(), 100).unwrap();
-    assert_eq!(
-        call(&mut service, Command::GetSettings)["result"]["video_gpu_acceleration"],
-        true
-    );
 }

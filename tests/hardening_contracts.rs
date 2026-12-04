@@ -1,5 +1,4 @@
-#[path = "common/migration_fixture.rs"]
-mod migration_fixture;
+use crate::migration_fixture;
 
 use katran::{
     Command, Request, Service,

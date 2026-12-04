@@ -1,10 +1,10 @@
 // Some included helpers are exercised through the dispatcher API tests.
 #[allow(dead_code)]
 #[path = "../src/tag_slots.rs"]
-mod tag_slots;
+mod store;
 
 use rusqlite::Connection;
-use tag_slots::{
+use store::{
     Material, Outcome, Slot, assign, clear_after_unpin, list_slots, reorder, revision, save_slot,
     visible_ids, visible_slot,
 };
@@ -229,12 +229,12 @@ fn identical_tags_still_advance_persistent_revision_and_corruption_is_rejected()
         let before = list_slots(&db, "images").unwrap();
         assert!(matches!(
             save_slot(&db, "images", &slot(1)),
-            Err(tag_slots::StoreError::Revision(_))
+            Err(store::StoreError::Revision(_))
         ));
         assert_eq!(list_slots(&db, "images").unwrap(), before);
         assert!(matches!(
             reorder(&mut db, "images", &swap, &after),
-            Err(tag_slots::StoreError::Revision(_))
+            Err(store::StoreError::Revision(_))
         ));
         assert_eq!(list_slots(&db, "images").unwrap(), before);
         assert_eq!(visible_slot(&db, "images", 1).unwrap(), Some(2));

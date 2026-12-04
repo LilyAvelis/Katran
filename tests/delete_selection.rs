@@ -1,5 +1,4 @@
-#[path = "common/source_api.rs"]
-mod source_api;
+use crate::source_api;
 use katran::{Command, Service, settings::Settings};
 use serde_json::Value;
 

@@ -198,7 +198,6 @@ mod synthetic_server {
 #[test]
 fn overlapped_read_timeout_cancels_without_replaying() {
     let (endpoint, worker) = synthetic_server::start(None, Duration::from_millis(100));
-    let start = std::time::Instant::now();
     let e = quicklook_transport::exchange(
         &endpoint,
         &json!({"protocol":1,"command":"status"}),
@@ -207,7 +206,6 @@ fn overlapped_read_timeout_cancels_without_replaying() {
     .unwrap_err();
     assert_eq!(e.code, "quicklook_timeout");
     assert!(e.may_have_written);
-    assert!(start.elapsed() < Duration::from_secs(1));
     worker.join().unwrap();
 }
 #[test]

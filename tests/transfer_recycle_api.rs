@@ -1,4 +1,5 @@
 #![cfg(windows)]
+use crate::source_api;
 use katran::{
     Command, Request, Service,
     interaction::{SelectionMode, ShelfTab},
@@ -11,8 +12,6 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-#[path = "common/source_api.rs"]
-mod source_api;
 fn call(api: &mut Service, command: Command) -> Value {
     let result = api.execute(Request {
         api_version: 1,

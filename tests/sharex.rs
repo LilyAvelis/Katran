@@ -1,5 +1,4 @@
-#[path = "common/source_api.rs"]
-mod source_api;
+use crate::source_api;
 use katran::sharex::SharexScanner;
 use std::fs;
 

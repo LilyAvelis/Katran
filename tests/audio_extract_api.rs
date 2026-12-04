@@ -39,14 +39,6 @@ fn call(api: &mut Service, command: Command) -> Value {
     assert_eq!(response["ok"], true, "{response}");
     response["result"].clone()
 }
-fn tools_available() -> bool {
-    ["ffmpeg", "ffprobe"].iter().all(|name| {
-        Process::new(name)
-            .arg("-version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    })
-}
 fn fixture(path: &Path, audio: bool) {
     let mut process = Process::new("ffmpeg");
     process.args([
@@ -238,11 +230,9 @@ fn assert_output_path(path: &Path, output_dir: &Path) {
 }
 
 #[test]
+#[ignore = "requires ffmpeg and ffprobe in PATH with MPEG-4 and AAC support"]
 fn selected_audio_ordinal_and_failure_paths() {
-    if !tools_available() {
-        eprintln!("SKIP: ffmpeg and ffprobe are required");
-        return;
-    }
+    super::require_ffmpeg();
     let profile = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("два трека.mp4");
@@ -318,11 +308,9 @@ fn selected_audio_ordinal_and_failure_paths() {
 }
 
 #[test]
+#[ignore = "requires ffmpeg and ffprobe in PATH with MPEG-4 and AAC support"]
 fn silent_and_damaged_sources_fail_without_output() {
-    if !tools_available() {
-        eprintln!("SKIP: ffmpeg and ffprobe are required");
-        return;
-    }
+    super::require_ffmpeg();
     for damaged in [false, true] {
         let profile = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -350,11 +338,9 @@ fn silent_and_damaged_sources_fail_without_output() {
 }
 
 #[test]
+#[ignore = "requires ffmpeg and ffprobe in PATH with MPEG-4 and AAC support"]
 fn cancelled_before_commit_does_not_publish() {
-    if !tools_available() {
-        eprintln!("SKIP: ffmpeg and ffprobe are required");
-        return;
-    }
+    super::require_ffmpeg();
     let profile = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("cancel.mp4");

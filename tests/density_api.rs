@@ -8,6 +8,14 @@ fn call(s: &mut Service, c: Command) -> serde_json::Value {
 }
 #[test]
 fn density_is_discrete_per_view_validated_and_persistent() {
+    use katran::density::{DEFAULT_GALLERY_COLUMNS, DEFAULT_STREAM_ROWS, adjust_density};
+    assert_eq!(adjust_density(DEFAULT_GALLERY_COLUMNS, 1), 5);
+    assert_eq!(adjust_density(DEFAULT_STREAM_ROWS, 1), 4);
+    assert_eq!(adjust_density(5, -1), 4);
+    assert_eq!(adjust_density(1, -1), 1);
+    assert_eq!(adjust_density(12, 1), 12);
+    assert_eq!(adjust_density(1, i8::MAX), 12);
+    assert_eq!(adjust_density(12, i8::MIN), 1);
     let root = tempfile::tempdir().unwrap();
     let mut s = Service::open(root.path(), 1000).unwrap();
     let r = call(&mut s, Command::AdjustDensity { delta: 1 });

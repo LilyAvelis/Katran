@@ -1,5 +1,4 @@
-#[path = "../src/folder_launch.rs"]
-mod folder_launch;
+use katran::folder_launch;
 use std::{fs, path::Path};
 
 #[test]

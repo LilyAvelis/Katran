@@ -1,5 +1,4 @@
-#[path = "common/migration_fixture.rs"]
-mod migration_fixture;
+use crate::migration_fixture;
 
 use katran::{
     Command, DEFAULT_QUOTA, Request, Service,
@@ -256,8 +255,7 @@ fn selection_range_follows_gesture_direction_and_toggle_is_click_order() {
     assert_eq!(selected["selected"], json!([ids[2], ids[0]]));
 }
 
-#[path = "common/source_api.rs"]
-mod source_api;
+use crate::source_api;
 #[test]
 fn migration_preserves_v3_events_unknown_metadata_and_old_settings() {
     let (root, api) = fixture();

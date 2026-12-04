@@ -180,22 +180,3 @@ impl Shelf {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn every_unicode_group_has_a_specific_icon() {
-        let mut service = katran::Service::open(tempfile::tempdir().unwrap().path(), 1000).unwrap();
-        let reply = service.execute(katran::Request {
-            api_version: 1,
-            request_id: "icons".into(),
-            command: katran::Command::EmojiCategories,
-        });
-        let groups = reply["result"]["groups"].as_array().unwrap();
-        assert_eq!(groups.len(), 9);
-        for group in groups {
-            assert_ne!(group_icon(group.as_str()), group_icon(None), "{group}");
-        }
-    }
-}

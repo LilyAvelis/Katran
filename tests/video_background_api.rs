@@ -1,5 +1,4 @@
-#[path = "common/source_api.rs"]
-mod source_api;
+use crate::source_api;
 use katran::{
     Command, Request, Service,
     domain_jobs::JobId,
@@ -60,11 +59,10 @@ fn damaged_video_sidecar_does_not_break_desktop_catalogue() {
     assert_eq!(failed["ok"], false);
 }
 #[test]
+#[ignore = "requires ffmpeg and ffprobe in PATH with H.264 support"]
 fn folder_video_action_uses_original_without_importing_into_downloads() {
     use std::process::Command as Process;
-    if Process::new("ffmpeg").arg("-version").output().is_err() {
-        return;
-    }
+    super::require_ffmpeg();
     let profile = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("folder-background.mp4");
@@ -134,11 +132,10 @@ fn folder_video_action_uses_original_without_importing_into_downloads() {
     assert!(katran::video_backgrounds::prepare_event(&event).is_err());
 }
 #[test]
+#[ignore = "requires ffmpeg and ffprobe in PATH with H.264 support"]
 fn downloads_action_imports_muted_copy_and_persists_video_theme() {
     use std::process::Command as Process;
-    if Process::new("ffmpeg").arg("-version").output().is_err() {
-        return;
-    }
+    super::require_ffmpeg();
     let profile = tempfile::tempdir().unwrap();
     let downloads = tempfile::tempdir().unwrap();
     let source = downloads.path().join("synthetic-video.mp4");

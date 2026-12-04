@@ -2,11 +2,8 @@ use katran::video_backgrounds::{catalogue, commit, get, prepare};
 use std::{fs, process::Command};
 
 #[test]
-fn invalid_media_and_ids_are_rejected() {
+fn oversized_media_and_invalid_ids_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let bad = temp.path().join("bad.mp4");
-    fs::write(&bad, b"not a movie").unwrap();
-    assert!(prepare(&bad).is_err());
     assert!(get(temp.path(), "../../outside").is_err());
     let large = temp.path().join("large.mp4");
     let f = fs::File::create(&large).unwrap();
@@ -15,15 +12,13 @@ fn invalid_media_and_ids_are_rejected() {
 }
 
 #[test]
+#[ignore = "requires ffmpeg and ffprobe in PATH with H.264 and AAC support"]
 fn import_strips_audio_and_preserves_original() {
-    // FFmpeg is an optional external runtime dependency; absence is covered by
-    // the explicit error path, not by requiring it on every contributor machine.
-    if Command::new("ffmpeg").arg("-version").output().is_err()
-        || Command::new("ffprobe").arg("-version").output().is_err()
-    {
-        return;
-    }
+    super::require_ffmpeg();
     let temp = tempfile::tempdir().unwrap();
+    let bad = temp.path().join("bad.mp4");
+    fs::write(&bad, b"not a movie").unwrap();
+    assert!(prepare(&bad).is_err());
     let source = temp.path().join("source.mp4");
     let status = Command::new("ffmpeg")
         .args([

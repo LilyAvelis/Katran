@@ -83,20 +83,3 @@ pub fn icon(id: &str) -> Lucide {
         _ => Lucide::CircleQuestionMark,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_catalogue_action_has_a_specific_icon() {
-        for definition in katran::actions::DEFS {
-            let id = definition.id;
-            assert_ne!(
-                icon(id),
-                Lucide::CircleQuestionMark,
-                "missing icon for {id}"
-            );
-        }
-    }
-}

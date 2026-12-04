@@ -2907,9 +2907,12 @@ mod tests {
         )
         .unwrap();
         settings.language = katran::settings::Language::Russian;
+        settings.downloads_folder = Some(root.join("synthetic-downloads"));
+        // These behavioral fixtures exercise the stable baseline; theme-specific tests opt in.
+        settings.theme = katran::theme::ThemePreferences::default();
         api.execute(Request {
             api_version: 1,
-            request_id: "test-language".into(),
+            request_id: "test-settings-baseline".into(),
             command: Command::SetSettings { settings },
         });
         i18n::set(katran::settings::Language::Russian);
@@ -2922,23 +2925,6 @@ mod tests {
             command: Command::SetTab {
                 tab: katran::interaction::ShelfTab::All,
             },
-        });
-        let mut settings: katran::settings::Settings = serde_json::from_value(
-            api.execute(Request {
-                api_version: 1,
-                request_id: "test-no-personal-folders".into(),
-                command: Command::GetSettings,
-            })["result"]
-                .clone(),
-        )
-        .unwrap();
-        settings.downloads_folder = Some(root.join("synthetic-downloads"));
-        // These behavioral fixtures exercise the stable baseline; theme-specific tests opt in.
-        settings.theme = katran::theme::ThemePreferences::default();
-        api.execute(Request {
-            api_version: 1,
-            request_id: "test-no-personal-folders".into(),
-            command: Command::SetSettings { settings },
         });
         Shelf {
             #[cfg(feature = "clipboard-events")]

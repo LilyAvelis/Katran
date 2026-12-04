@@ -4,17 +4,29 @@ use katran::{
 };
 use serde_json::Value;
 #[test]
-fn window_animation_preferences_round_trip_through_theme_api() {
+fn animation_scrollbar_and_video_preferences_round_trip() {
     let legacy: ThemePreferences = serde_json::from_str("{}").unwrap();
     assert_eq!(legacy.animation_show_style, "slide_down");
     assert_eq!(legacy.animation_show_ms, 220);
+    assert!(!legacy.scrollbar_glass);
+    assert!(legacy.scrollbar_always_visible);
+    assert!(!legacy.experimental_glass_tabs);
+    assert!(legacy.video_seam_smoothing);
+    assert!(!legacy.video_play_hidden);
+
     let root = tempfile::tempdir().unwrap();
     let mut api = Service::open(root.path(), 10_000).unwrap();
     let theme = ThemePreferences {
+        preset: Preset::BlueExperimental,
         animation_show_style: "none".into(),
         animation_hide_style: "slide_left".into(),
         animation_show_ms: 80,
         animation_hide_ms: 350,
+        scrollbar_glass: true,
+        scrollbar_always_visible: false,
+        experimental_glass_tabs: true,
+        video_seam_smoothing: false,
+        video_play_hidden: true,
         ..Default::default()
     };
     call(
@@ -29,11 +41,7 @@ fn window_animation_preferences_round_trip_through_theme_api() {
         call(&mut api, Command::Themes)["current"],
         serde_json::to_value(theme).unwrap()
     );
-}
-#[test]
-fn new_window_animation_styles_validate_through_theme_api() {
-    let root = tempfile::tempdir().unwrap();
-    let mut api = Service::open(root.path(), 10_000).unwrap();
+
     for style in ["zoom", "fade", "zoom_fade"] {
         let theme = ThemePreferences {
             animation_show_style: style.into(),
@@ -46,86 +54,6 @@ fn new_window_animation_styles_validate_through_theme_api() {
             style
         );
     }
-}
-#[test]
-fn scrollbar_preferences_default_and_persist_independently() {
-    let legacy: ThemePreferences = serde_json::from_str("{}").unwrap();
-    assert!(!legacy.scrollbar_glass);
-    assert!(legacy.scrollbar_always_visible);
-    let root = tempfile::tempdir().unwrap();
-    let mut api = Service::open(root.path(), 10_000).unwrap();
-    let theme = ThemePreferences {
-        scrollbar_glass: true,
-        scrollbar_always_visible: false,
-        ..Default::default()
-    };
-    call(
-        &mut api,
-        Command::SetTheme {
-            theme: theme.clone(),
-        },
-    );
-    drop(api);
-    let mut api = Service::open(root.path(), 10_000).unwrap();
-    assert_eq!(
-        call(&mut api, Command::Themes)["current"],
-        serde_json::to_value(theme).unwrap()
-    );
-}
-#[test]
-fn experimental_glass_tabs_are_opt_in_and_persist() {
-    let legacy: ThemePreferences = serde_json::from_str("{}").unwrap();
-    assert!(!legacy.experimental_glass_tabs);
-    let root = tempfile::tempdir().unwrap();
-    let mut api = Service::open(root.path(), 10_000).unwrap();
-    let theme = ThemePreferences {
-        preset: Preset::BlueExperimental,
-        experimental_glass_tabs: true,
-        ..Default::default()
-    };
-    call(&mut api, Command::SetTheme { theme });
-    drop(api);
-    let mut api = Service::open(root.path(), 10_000).unwrap();
-    assert_eq!(
-        call(&mut api, Command::Themes)["current"]["experimental_glass_tabs"],
-        true
-    );
-}
-#[test]
-fn video_seam_smoothing_defaults_on_and_persists_independently() {
-    let legacy: ThemePreferences = serde_json::from_str("{}").unwrap();
-    assert!(legacy.video_seam_smoothing);
-    let root = tempfile::tempdir().unwrap();
-    let mut api = Service::open(root.path(), 10000).unwrap();
-    let theme = ThemePreferences {
-        video_seam_smoothing: false,
-        ..Default::default()
-    };
-    call(&mut api, Command::SetTheme { theme });
-    drop(api);
-    let mut api = Service::open(root.path(), 10000).unwrap();
-    assert_eq!(
-        call(&mut api, Command::Themes)["current"]["video_seam_smoothing"],
-        false
-    );
-}
-#[test]
-fn background_video_playback_is_opt_in_and_persists() {
-    let legacy: ThemePreferences = serde_json::from_str("{}").unwrap();
-    assert!(!legacy.video_play_hidden);
-    let root = tempfile::tempdir().unwrap();
-    let mut api = Service::open(root.path(), 10_000).unwrap();
-    let theme = ThemePreferences {
-        video_play_hidden: true,
-        ..Default::default()
-    };
-    call(&mut api, Command::SetTheme { theme });
-    drop(api);
-    let mut api = Service::open(root.path(), 10_000).unwrap();
-    assert_eq!(
-        call(&mut api, Command::Themes)["current"]["video_play_hidden"],
-        true
-    );
 }
 #[test]
 fn selection_color_is_independent_persistent_and_validated() {
@@ -294,12 +222,30 @@ fn restart_is_a_host_intent_and_preserves_settings_and_interaction() {
     let mut api = Service::open(root.path(), 10000).unwrap();
     let before = call(&mut api, Command::GetSettings);
     let interaction = call(&mut api, Command::Interaction);
+    let actions = call(&mut api, Command::Actions);
+    assert!(
+        actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| { action["id"] == "restart" && action["label"] == "Restart Katran" })
+    );
     assert_eq!(
         call(&mut api, Command::RestartApplication)["restart_requested"],
         true
     );
     assert_eq!(call(&mut api, Command::GetSettings), before);
     assert_eq!(call(&mut api, Command::Interaction), interaction);
+    assert_eq!(
+        call(
+            &mut api,
+            Command::RunAction {
+                id: "restart".into()
+            }
+        )["restart_requested"],
+        true
+    );
+    assert_eq!(call(&mut api, Command::GetSettings), before);
 }
 
 #[test]

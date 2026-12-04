@@ -8,6 +8,10 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+use windows::Win32::{
+    Foundation::{CloseHandle, WAIT_OBJECT_0},
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+};
 #[test]
 fn relative_executables_and_nul_arguments_are_rejected() {
     assert_eq!(
@@ -44,7 +48,10 @@ fn main() {{
  let args:Vec<std::ffi::OsString>=std::env::args_os().skip(1).collect();
  if args[0]=="child" {{
   std::fs::write(&args[2],format!("{{:?}}",&args[4..])).unwrap();
-  std::fs::write(&args[1],std::process::id().to_string()).unwrap();
+  let ready=std::path::Path::new(&args[1]);
+  let temporary=ready.with_extension("tmp");
+  std::fs::write(&temporary,std::process::id().to_string()).unwrap();
+  std::fs::rename(temporary,ready).unwrap();
   let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
   while !std::path::Path::new(&args[3]).exists() && std::time::Instant::now()<deadline {{std::thread::sleep(std::time::Duration::from_millis(5));}}
   return;
@@ -116,10 +123,21 @@ fn main() {{
     let eof = rx.recv_timeout(Duration::from_secs(1));
     let child_still_waiting = ready.exists() && !stop.exists();
     let echoed_result = std::fs::read_to_string(&echoed);
+    // Keep an owned process handle while the synthetic child is still alive.
+    // It lets the fixture await exit and release its executable deterministically.
+    let child = std::fs::read_to_string(&ready)
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .and_then(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok());
     // Release only our synthetic child, even if the EOF assertion fails.
     std::fs::write(&stop, b"release synthetic child").unwrap();
     let status = parent.wait().unwrap();
     reader.join().unwrap();
+    let child_exited = child.map(|handle| {
+        let result = unsafe { WaitForSingleObject(handle, 15_000) };
+        let _ = unsafe { CloseHandle(handle) };
+        result == WAIT_OBJECT_0
+    });
     assert!(status.success());
     assert!(
         child_still_waiting,
@@ -133,6 +151,9 @@ fn main() {{
     assert!(out.starts_with("child_pid="));
     let expected: Vec<std::ffi::OsString> = literal.iter().map(std::ffi::OsString::from).collect();
     assert_eq!(echoed_result.unwrap(), format!("{expected:?}"));
-    // Give the released child time to exit and relinquish its executable.
-    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        child_exited,
+        Some(true),
+        "Synthetic background child did not exit"
+    );
 }

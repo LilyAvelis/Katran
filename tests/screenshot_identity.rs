@@ -1,7 +1,7 @@
-use katran::{Event, Result, preview, storage};
-#[path = "../src/screenshot_identity.rs"]
-mod screenshot_identity;
-use screenshot_identity::matched_clipboard_ids;
+use katran::{
+    Event, preview,
+    screenshot_identity::{self, matched_clipboard_ids},
+};
 
 fn event(id: i64, source: &str, path: &std::path::Path) -> Event {
     Event {
