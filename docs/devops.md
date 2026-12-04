@@ -53,6 +53,61 @@ Prefer hosted-runner caches and artifact reuse first. Installing a self-hosted r
 
 Sources: [Codex global instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [GitHub caches versus artifacts](https://docs.github.com/en/actions/concepts/workflows-and-actions/dependency-caching), [rerunning failed jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
 
+## Test review · 2026-12-04
+
+The second 4.4.6 attempt reached 1,066 passes and one failure. The log-rotation
+test combined 80 records, many filesystem rotations, and a five-second wait
+for a worker. The runner took 6m34s to compile test targets. The full test step
+took nearly 12 minutes, followed by an unsuccessful save of a 14 GB cache.
+[Runner log](https://github.com/LilyAvelis/Katran/actions/runs/47286502807/job/144903749603)
+
+The regular Windows test command still runs the library, UI and integration
+suites. `tests/suites/` registers the shelf, file, media and host modules so
+Cargo links seven integration executables instead of 142. Add new integration
+modules to the matching suite.
+The emoji runtime discovery executable is separate because it changes its
+process environment. The documented latency probe and QuickLook bridge retain
+their dedicated targets. To run one integration module, pass its Rust module
+name as the test filter:
+
+```powershell
+cargo test --locked --features ui,clipboard-events --target-dir target/build --test shelf_tests tag_slots_api::
+```
+
+Real FFmpeg extraction, remux and video background tests are explicit smoke
+tests. Their fixture requires a compatible runtime and fails clearly if an
+explicit smoke run cannot locate one. Synthetic cases and the release's exact
+FFmpeg archive, executable and hardware-acceleration checks stay in CI.
+Ordinary branch and PR runs prepare the Apple emoji bundle used by the build.
+
+```powershell
+cargo test --locked --features ui,clipboard-events --target-dir target/build --test media_tests audio_extract_api:: -- --ignored
+cargo test --locked --features ui,clipboard-events --target-dir target/build --test media_tests video_background -- --ignored
+cargo test --locked --features ui,clipboard-events --target-dir target/build --lib remux_removes_audio_without_changing_original -- --ignored
+```
+
+The rotation test now checks the writer directly, including exact retained
+records, rollover and reopening. The integration smoke still covers the
+background queue and redaction. The recycling and emoji worker tests use the
+existing channels and operation receipts to prove that other commands can
+complete while work is held. Duplicate settings checks share profile
+roundtrips. Decorative icon coverage no longer gates a release.
+
+Local verification on Rust 1.95.0 with the pinned Apple bundle passed 1,049
+Katran tests, 20 collection tests, Clippy on all targets and the packaging
+contracts. The seven moved FFmpeg smoke cases also passed separately. CI
+timings for the new layout remain unmeasured.
+
+The review kept distinct checks for persistent settings and migrations, source
+revision guards, interrupted filesystem operations, clipboard ownership and
+selection, playback leases, and update artifact integrity.
+
+In the diagnostics writer, rotation closes the current file before moving the
+archives. A filesystem error during that series can leave the writer without
+an open file for the rest of the session. This is a separate runtime recovery
+gap. The failed CI assertion reported a false flush result, which by itself
+does not identify whether the wait expired or the writer returned an error.
+
 ## Local build storage budget · owner incident 2026-11-18
 
 The owner found roughly 400 GiB in the checkout. Inventory measured **387.59 GiB

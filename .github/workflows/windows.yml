@@ -45,8 +45,7 @@ jobs:
       - name: Rust toolchain
         shell: pwsh
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
-      - name: Prepare pinned release resources
-        id: resources
+      - name: Prepare pinned Apple emoji
         shell: pwsh
         run: |
           $resources = "$env:RUNNER_TEMP/katran-resources"
@@ -59,6 +58,12 @@ jobs:
           if ((Get-FileHash "$resources/apple.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8cb7eb78303459c10a90d70cd2ee85adae6c331985692570024487f3656c7474') { throw 'Apple emoji resource mismatch' }
           New-Item -ItemType Directory -Force assets/emoji-bundle | Out-Null
           Copy-Item "$resources/apple.zip" assets/emoji-bundle/apple.zip
+      - name: Prepare pinned media runtime
+        if: (startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        id: resources
+        shell: pwsh
+        run: |
+          $resources = "$env:RUNNER_TEMP/katran-resources"
           # Upstream autobuilds expire. Katran 4.3.0 ships the exact pinned archive.
           Invoke-WebRequest 'https://github.com/LilyAvelis/Katran/releases/download/v4.3.0/Katran-4.3.0-media-runtime.zip' -OutFile "$resources/media-runtime.zip"
           python scripts/media-runtime.py "$resources/media-runtime.zip" "$env:RUNNER_TEMP/media-preflight"
@@ -72,6 +77,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $hwaccels -cnotcontains 'd3d11va') { throw 'FFmpeg lacks D3D11VA' }
           "name=katran-resources-${{ github.run_id }}-${{ github.run_attempt }}" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.resources.outputs.name != ''
         with:
           name: ${{ steps.resources.outputs.name }}
           path: ${{ runner.temp }}/katran-resources/*
