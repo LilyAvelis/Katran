@@ -1,25 +1,77 @@
-name: Diagnose Windows log rotation
+name: Diagnose release checks on Windows
 on:
   push:
     branches: [diagnose/rotation-446]
 permissions:
   contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.95.0
+  KATRAN_RELEASE_TAG: v4.4.6
+  KATRAN_BUNDLE_APPLE: '1'
 jobs:
-  probe:
+  checks:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.95.0 --profile minimal
-      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/build
-          key: windows-2022-x64-rust-1.95.0-ui-clipboard-events-debug-${{ hashFiles('Cargo.lock') }}-f3791890de5d4ea2f6bf42b6816eada18ceb702c
-      - name: Isolated rotation test
-        run: cargo +1.95.0 test --locked --lib --features ui,clipboard-events --target-dir target/build diagnostics::tests::rotation_is_bounded_and_json_lines_are_complete -- --exact --nocapture
-      - name: Parallel library tests
-        run: cargo +1.95.0 test --locked --lib --features ui,clipboard-events --target-dir target/build
+          ref: ${{ github.sha }}
+      - name: Record checked source revision
+        id: source
+        shell: pwsh
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve source revision' }
+          "sha=$revision" >> $env:GITHUB_OUTPUT
+      - name: Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: Prepare pinned release resources
+        id: resources
+        shell: pwsh
+        run: |
+          $resources = "$env:RUNNER_TEMP/katran-resources"
+          New-Item -ItemType Directory -Path $resources | Out-Null
+          Invoke-WebRequest 'https://github.com/samuelngs/apple-emoji-ttf/releases/download/macos-26-20260722-484daf4e/AppleColorEmoji-Windows.ttf' -OutFile "$env:RUNNER_TEMP/apple.ttf"
+          python -m pip install fonttools==4.63.0
+          if ($LASTEXITCODE -ne 0) { throw 'fontTools installation failed' }
+          python -X utf8 scripts/prepare-emoji-resource.py "$env:RUNNER_TEMP/apple.ttf" "$resources/apple.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Apple emoji preparation failed' }
+          if ((Get-FileHash "$resources/apple.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -cne '8cb7eb78303459c10a90d70cd2ee85adae6c331985692570024487f3656c7474') { throw 'Apple emoji resource mismatch' }
+          New-Item -ItemType Directory -Force assets/emoji-bundle | Out-Null
+          Copy-Item "$resources/apple.zip" assets/emoji-bundle/apple.zip
+          # Upstream autobuilds expire. Katran 4.3.0 ships the exact pinned archive.
+          Invoke-WebRequest 'https://github.com/LilyAvelis/Katran/releases/download/v4.3.0/Katran-4.3.0-media-runtime.zip' -OutFile "$resources/media-runtime.zip"
+          python scripts/media-runtime.py "$resources/media-runtime.zip" "$env:RUNNER_TEMP/media-preflight"
+          if ($LASTEXITCODE -ne 0) { throw 'Media runtime preflight failed' }
+          $tools = "$env:RUNNER_TEMP/media-preflight/tools"
+          $ffmpegVersion = & "$tools/ffmpeg.exe" -version
+          if ($LASTEXITCODE -ne 0 -or $ffmpegVersion[0] -notmatch '^ffmpeg version n9\.0\.2-49-gc179411bbb') { throw 'Unexpected FFmpeg version' }
+          $ffprobeVersion = & "$tools/ffprobe.exe" -version
+          if ($LASTEXITCODE -ne 0 -or $ffprobeVersion[0] -notmatch '^ffprobe version n9\.0\.2-49-gc179411bbb') { throw 'Unexpected FFprobe version' }
+          $hwaccels = & "$tools/ffmpeg.exe" -hide_banner -hwaccels
+          if ($LASTEXITCODE -ne 0 -or $hwaccels -cnotcontains 'd3d11va') { throw 'FFmpeg lacks D3D11VA' }
+          "name=katran-resources-${{ github.run_id }}-${{ github.run_attempt }}" >> $env:GITHUB_OUTPUT
+      - name: Verify diagnostic source and cold build directory
+        shell: pwsh
+        run: |
+          $blob = git hash-object src/diagnostics.rs
+          if ($blob -ne 'dbb05b17380129edfcde3eab24047519922219ba') { throw "Unexpected diagnostics source $blob" }
+          if (Test-Path target/build) { throw "Expected cold target/build" }
+          Write-Host "Diagnostics blob $blob. Image $env:ImageVersion. Cold build."
+      - run: cargo +1.95.0 fmt --check
+      - name: Synthetic packaging contract
+        shell: pwsh
+        run: |
+          ./tests/release-package-contract.ps1
+          ./tests/release-version-contract.ps1
+          python tests/test_third_party_notices.py
+          if ($LASTEXITCODE -ne 0) { throw 'Notice tests failed' }
+      - run: cargo +1.95.0 test --locked --no-fail-fast --features ui,clipboard-events --target-dir target/build
+      - run: cargo +1.95.0 test --locked -p baloh-collection --target-dir target/build
+      - run: cargo +1.95.0 clippy --locked --all-targets --features ui,clipboard-events --target-dir target/build -- -D warnings
+      - name: Verify instrumentation in the executed library test binary
+        if: always()
+        shell: pwsh
+        run: |
+          python -c "import pathlib; p=list(pathlib.Path('target/build/debug/deps').glob('katran-*.exe')); markers=[b'diagnostics flush enqueue',b'diagnostics flush reply']; matches=[x.name for x in p if all(m in x.read_bytes() for m in markers)]; print('Instrumented binaries:',matches); assert len(matches)==1"
