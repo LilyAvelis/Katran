@@ -95,9 +95,10 @@ using the successful packaged artifact, without compiling again. A new dispatch
 is a new run and performs its checks and build again. A partially created release
 still requires manual investigation: publication never replaces existing assets.
 
-Cargo registry/git and `target/build` caches are keyed by Windows image,
-architecture, Rust version, features, profile, lockfile and commit, with a
-same-lockfile fallback for later commits. Pull requests may restore but never save
+Checks cache Cargo registry and Git sources by Windows image, architecture and
+lockfile after a successful run. Debug test executables and symbols stay on the
+runner. Release compilation caches still use the toolchain, features, profile,
+lockfile and commit, with a same-lockfile fallback. Pull requests may restore
 caches. No working tree, runtime/data directory, or local credentials are cached.
 Warm-cache speed depends on runner and cache transfer costs; no benchmark is claimed.
 Only obsolete main/PR checks share cancellation groups; tag and dispatched release

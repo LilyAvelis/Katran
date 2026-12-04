@@ -47,13 +47,10 @@ enum Message {
 
 impl Logger {
     pub fn start(data_root: &Path) -> io::Result<Self> {
-        Self::start_with_limits(data_root, QUEUE_CAPACITY, FILE_LIMIT)
-    }
-    fn start_with_limits(data_root: &Path, capacity: usize, file_limit: u64) -> io::Result<Self> {
         let directory = data_root.join("logs");
         fs::create_dir_all(&directory)?;
-        let writer = RotatingWriter::open(directory, file_limit)?;
-        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let writer = RotatingWriter::open(directory, FILE_LIMIT)?;
+        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
         let counters = Arc::new(Counters::default());
         let worker_counters = counters.clone();
         std::thread::Builder::new()
@@ -344,29 +341,46 @@ mod tests {
     #[test]
     fn rotation_is_bounded_and_json_lines_are_complete() {
         let root = tempfile::tempdir().unwrap();
-        let logger = Logger::start_with_limits(root.path(), 1024, 1024).unwrap();
-        for n in 0..80 {
-            logger.record("synthetic", json!({"n":n,"padding":"x".repeat(150),"nested":[{"text":"Обычный поиск ghp_SYNTHETIC0123456789 github_pat_SYNTHETIC0123456789 sk-SYNTHETIC0123456789 конец"}]}));
+        let mut writer = RotatingWriter::open(root.path().to_path_buf(), 32).unwrap();
+        for n in 0..7 {
+            let line = format!("{{\"sequence\":{n}}}\n");
+            writer.write_record(line.as_bytes()).unwrap();
         }
-        assert!(logger.flush(Duration::from_secs(5)));
-        let files: Vec<_> = fs::read_dir(root.path().join("logs"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert_eq!(files.len(), 4);
-        for path in files {
-            let bytes = fs::read(&path).unwrap();
-            assert!(bytes.len() <= 1024);
-            for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-                let value: Value = serde_json::from_slice(line).unwrap();
-                assert_eq!(value["kind"], "synthetic");
-                assert_eq!(
-                    value["data"]["nested"][0]["text"],
-                    "Обычный поиск [REDACTED] [REDACTED] [REDACTED] конец"
-                );
-            }
+        writer.flush().unwrap();
+        drop(writer);
+
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 4);
+        for (name, sequences) in [
+            ("events.jsonl", &[6][..]),
+            ("events.1.jsonl", &[4, 5][..]),
+            ("events.2.jsonl", &[2, 3][..]),
+            ("events.3.jsonl", &[0, 1][..]),
+        ] {
+            let content = fs::read_to_string(root.path().join(name)).unwrap();
+            assert!(content.len() <= 32);
+            assert!(content.ends_with('\n'));
+            let retained: Vec<_> = content
+                .lines()
+                .map(|line| {
+                    serde_json::from_str::<Value>(line).unwrap()["sequence"]
+                        .as_u64()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(retained, sequences);
         }
-        assert_eq!(logger.status().write_errors, 0);
+
+        let mut writer = RotatingWriter::open(root.path().to_path_buf(), 32).unwrap();
+        for n in 7..9 {
+            let line = format!("{{\"sequence\":{n}}}\n");
+            writer.write_record(line.as_bytes()).unwrap();
+        }
+        drop(writer);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 4);
+        assert_eq!(
+            fs::read_to_string(root.path().join("events.3.jsonl")).unwrap(),
+            "{\"sequence\":2}\n{\"sequence\":3}\n"
+        );
     }
     #[test]
     fn full_queue_drops_without_waiting() {

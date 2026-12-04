@@ -84,10 +84,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/build
-          key: windows-2022-x64-rust-1.95.0-ui-clipboard-events-debug-${{ hashFiles('Cargo.lock') }}-${{ steps.source.outputs.sha }}
-          restore-keys: |
-            windows-2022-x64-rust-1.95.0-ui-clipboard-events-debug-${{ hashFiles('Cargo.lock') }}-
+          key: windows-2022-x64-cargo-sources-${{ hashFiles('Cargo.lock') }}
       - run: cargo +1.95.0 fmt --check
       - name: Synthetic packaging contract
         shell: pwsh
@@ -100,14 +97,13 @@ jobs:
       - run: cargo +1.95.0 test --locked -p baloh-collection --target-dir target/build
       - run: cargo +1.95.0 clippy --locked --all-targets --features ui,clipboard-events --target-dir target/build -- -D warnings
       - name: Save checks cache
-        if: always() && !cancelled() && github.event_name != 'pull_request' && steps.checks-cache.outcome == 'success' && steps.checks-cache.outputs.cache-hit != 'true'
+        if: success() && github.event_name != 'pull_request' && steps.checks-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/build
-          key: windows-2022-x64-rust-1.95.0-ui-clipboard-events-debug-${{ hashFiles('Cargo.lock') }}-${{ steps.source.outputs.sha }}
+          key: windows-2022-x64-cargo-sources-${{ hashFiles('Cargo.lock') }}
   build:
     if: (startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: checks
