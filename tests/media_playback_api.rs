@@ -68,6 +68,66 @@ fn ok(s: &mut Service, command: Command) -> Value {
     r["result"].clone()
 }
 #[test]
+fn metadata_refresh_preserves_open_preview_when_another_card_is_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut service = Service::open(temp.path(), 100000).unwrap();
+    service
+        .set_media_backend(Box::new(Fake(Arc::new(Mutex::new(Counts::default())))))
+        .unwrap();
+    let mut ingest = |name: &str, bytes| {
+        ok(
+            &mut service,
+            Command::IngestBytes {
+                name: name.into(),
+                bytes,
+                source: "test".into(),
+            },
+        )
+    };
+    let video = ingest("fixture.mp4", vec![4, 5, 6]);
+    let id = video["id"].as_i64().unwrap();
+    let other = ingest("other.png", vec![1, 2, 3])["id"].as_i64().unwrap();
+    ok(
+        &mut service,
+        Command::SetVisible {
+            ids: vec![id, other],
+        },
+    );
+    ok(
+        &mut service,
+        Command::Select {
+            id,
+            mode: SelectionMode::Replace,
+        },
+    );
+    assert_eq!(ok(&mut service, Command::TogglePreview)["preview"], id);
+    let token = ok(
+        &mut service,
+        Command::OpenMedia {
+            id,
+            revision: video["revision"].as_str().unwrap().into(),
+        },
+    )["token"]
+        .clone();
+    assert!(token.is_u64());
+    ok(&mut service, Command::TogglePins { ids: vec![id] });
+    let reordered = || Command::SetVisible {
+        ids: vec![other, id],
+    };
+    let state = ok(&mut service, reordered());
+    assert_eq!(state["preview"], id);
+    assert_eq!(state["cursor"], id);
+    assert_eq!(state["selected"], serde_json::json!([id]));
+    assert_eq!(ok(&mut service, Command::MediaState)["token"], token);
+
+    ok(&mut service, Command::TogglePreview);
+    let state = ok(&mut service, reordered());
+    assert!(state["preview"].is_null());
+    assert_eq!(state["cursor"], other);
+    assert_eq!(state["selected"], serde_json::json!([other]));
+}
+
+#[test]
 fn preview_controls_validate_context_and_source() {
     let temp = tempfile::tempdir().unwrap();
     let mut service = Service::open(temp.path(), 100000).unwrap();

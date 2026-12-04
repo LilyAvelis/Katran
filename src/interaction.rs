@@ -150,11 +150,15 @@ impl Interaction {
         self.preview = id;
     }
     pub fn visible(&mut self, ids: Vec<i64>) {
+        // A shelf refresh can reorder rows while a full preview owns input.
+        // Keep its cursor and selection together until returning to the shelf.
+        if self.reselect_top && self.preview.is_some_and(|id| ids.contains(&id)) {
+            self.visible = ids;
+            return;
+        }
         if self.reselect_top {
             if let Some(&first) = ids.first() {
-                if self.preview.is_some_and(|id| id != first) {
-                    self.set_preview(None);
-                }
+                self.set_preview(None);
                 self.visible = ids;
                 self.select(first, SelectionMode::Replace);
                 self.reselect_top = false;
